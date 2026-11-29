@@ -192,6 +192,14 @@ def rule_catalog(staff: Staff):
     return staff.store.rule_catalog()
 
 
+@router.get("/staff/rules/versions/{version_id}/report")
+def export_published_rule_report(version_id: Annotated[str, ApiPath(min_length=1, max_length=64)], staff: Staff):
+    result = staff.store.get_rule_review(version_id)
+    if result is None:
+        raise HTTPException(404, "该规则版本没有归档的试跑报告。")
+    return markdown_download(render_boundary_report(result), f"customer-rule-{version_id}.md")
+
+
 @router.post("/staff/rules/drafts", status_code=201)
 def save_draft(request: RuleDraft, staff: Staff):
     return write_draft(request, staff.store)

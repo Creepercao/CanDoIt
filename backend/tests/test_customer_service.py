@@ -471,6 +471,40 @@ def test_publish_review_rejects_a_stale_catalog_without_publishing(api, tmp_path
     assert SupportStore(tmp_path / "support.sqlite").get_rule_review(published.json()["published"]["id"]) == refreshed
 
 
+def test_published_rule_download_keeps_its_review_after_replacement(api, monkeypatch):
+    operator = staff_session(api)
+    root = PREFIX + "/staff/rules"
+    model = {"base_rule_id": "cream-info", "starts_at": "2026-11-24", "body": "面霜规格为 60 克。"}
+    draft = api.post(root + "/drafts", headers=operator, json=model).json()
+    path = f"{root}/drafts/{draft['draft']['id']}"
+    review = api.get(path + "/quality/boundaries", headers=operator).json()
+    params = {"review_sha256": review["review_sha256"]}
+    original = api.get(path + "/quality/boundaries/report", headers=operator, params=params)
+    assert original.status_code == 200
+    published = api.post(path + "/publish", headers=operator, json={
+        **params, "draft_sha256": draft["draft_sha256"],
+    }).json()
+    version = published["published"]["id"]
+    next_draft = api.post(root + "/drafts", headers=operator, json={
+        "base_rule_id": version, "starts_at": "2026-11-25", "body": "面霜规格为 70 克。",
+    }).json()
+    next_publish = api.post(f"{root}/drafts/{next_draft['draft']['id']}/publish", headers=operator,
+                            json={"draft_sha256": next_draft["draft_sha256"]}).json()
+
+    def unexpected_replay(*args, **kwargs):
+        pytest.fail("Published reports should read their archived results")
+
+    monkeypatch.setattr("backend.api.customer_service.review_draft_boundaries", unexpected_replay)
+    archive = f"{root}/versions/{version}/report"
+    assert api.get(archive).status_code == 401
+    downloaded = api.get(archive, headers=staff_session(api))
+    assert downloaded.content == original.content
+    assert downloaded.headers["Cache-Control"] == "no-store"
+    assert f"customer-rule-{version}.md" in downloaded.headers["Content-Disposition"]
+    assert "60 克" in downloaded.text and "70 克" not in downloaded.text
+    assert api.get(f"{root}/versions/{next_publish['published']['id']}/report", headers=operator).status_code == 404
+
+
 def test_boundary_report_exports_reviewed_result_and_rejects_a_new_catalog(api):
     operator = staff_session(api)
     root = PREFIX + "/staff/rules/drafts"
