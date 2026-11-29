@@ -543,6 +543,16 @@ class SupportStore:
         keys = ("id", "topic", "title", "channel", "product", "starts_at", "ends_at", "body")
         return dict(zip(keys, rule))
 
+    @staticmethod
+    def _rule_publications(db, version_id=None):
+        query = """
+            SELECT version_id, published_at, substr(staff_id, 1, 12) AS publisher, note
+            FROM support_rule_publications
+        """
+        rows = db.execute(query + " WHERE version_id = ?", (version_id,)) if version_id else db.execute(query)
+        return {row["version_id"]: {field: row[field] for field in ("published_at", "publisher", "note")}
+                for row in rows}
+
     def rule_catalog(self):
         with self.connect() as db:
             db.execute("BEGIN")
@@ -556,8 +566,10 @@ class SupportStore:
                     lineage[rule_id] = {"previous_id": versions[i - 1] if i else None,
                                         "next_id": versions[i + 1] if i + 1 < len(versions) else None,
                                         "replaceable": i == len(versions) - 1}
+            publications = self._rule_publications(db)
             return {"demo_date": DEMO_DATE.isoformat(),
-                    "versions": [{**self._rule_dict(rule), **lineage[rule[0]]} for rule in reversed(rules)],
+                    "versions": [{**self._rule_dict(rule), **lineage[rule[0]],
+                                  "publication": publications.get(rule[0])} for rule in reversed(rules)],
                     "drafts": [dict(row) for row in db.execute("SELECT * FROM support_rule_drafts ORDER BY rowid DESC")]}
 
     @staticmethod
@@ -613,13 +625,11 @@ class SupportStore:
                     impact = {"publishable": True, "old_ends_at": previous[6], "new_starts_at": draft["starts_at"],
                               "gap": {"starts_at": previous[6], "ends_at": draft["starts_at"]}
                               if previous[6] < draft["starts_at"] else None}
-            publication = db.execute("""
-                SELECT published_at, substr(staff_id, 1, 12) AS publisher, note
-                FROM support_rule_publications WHERE version_id = ?
-            """, (draft["published_id"],)).fetchone()
+            version_id = draft["published_id"]
+            publication = self._rule_publications(db, version_id).get(version_id) if version_id else None
             return {"draft": dict(draft), "draft_sha256": self._draft_hash(draft), "previous": self._rule_dict(base),
                     "impact": impact,
-                    "publication": dict(publication) if publication else None,
+                    "publication": publication,
                     "published": next((self._rule_dict(rule) for rule in rules if rule[0] == draft["published_id"]), None)}
 
     @staticmethod

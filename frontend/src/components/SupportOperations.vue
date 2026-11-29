@@ -16,6 +16,7 @@ const preview = ref(null)
 const draftQuality = ref(null)
 const draftEvaluationDate = ref('')
 const boundaryReview = ref(null)
+const publicationNote = ref('')
 const runs = ref([])
 const report = ref(null)
 const failedOnly = ref(false)
@@ -101,6 +102,7 @@ async function ticketAction(action) {
 
 function startDraft(rule) {
   preview.value = null
+  publicationNote.value = ''
   resetDraftReview('')
   editor.value = {
     base_rule_id: rule.id, title: rule.title, body: rule.body,
@@ -124,6 +126,7 @@ async function saveDraft() {
 async function loadDraft(id) {
   await perform(async () => {
     preview.value = await request(`/rules/drafts/${id}`)
+    publicationNote.value = ''
     resetDraftReview(preview.value.draft.starts_at)
     editor.value = null
   })
@@ -133,6 +136,7 @@ async function publishRule() {
   await perform(async () => {
     preview.value = await request(`/rules/drafts/${preview.value.draft.id}/publish`, 'post', {
       draft_sha256: preview.value.draft_sha256,
+      note: publicationNote.value.trim() || null,
     })
     resetDraftReview('')
     catalog.value = await request('/rules')
@@ -307,6 +311,10 @@ function ruleState(rule) {
             <small>{{ categories[rule.topic] }} · {{ channels[rule.channel] || '全渠道' }} · {{ products[rule.product] || '全商品' }}</small>
             <p>{{ rule.starts_at }} 生效<span v-if="rule.ends_at">，{{ rule.ends_at }} 起失效</span></p>
             <p>{{ rule.body }}</p><code>{{ rule.id }}</code>
+            <div v-if="rule.publication" class="evidence">
+              <p class="hint">{{ timeLabel(rule.publication.published_at) }} · 模拟客服 {{ rule.publication.publisher }}</p>
+              <p v-if="rule.publication.note">{{ rule.publication.note }}</p>
+            </div>
             <div v-if="rule.previous_id || rule.next_id" class="actions">
               <button v-if="rule.previous_id" @click="openRuleVersion(rule.previous_id)">查看上一版</button>
               <button v-if="rule.next_id" @click="openRuleVersion(rule.next_id)">查看下一版</button>
@@ -346,13 +354,19 @@ function ruleState(rule) {
                 <button v-if="preview.draft.ends_at" :disabled="busy" @click="selectDraftDate(preview.draft.ends_at)">失效日</button>
               </div>
             </div>
+            <label v-if="!preview.published && preview.impact?.publishable">
+              发布说明（选填）<textarea v-model="publicationNote" rows="2" maxlength="300" :disabled="busy" />
+            </label>
             <div v-if="!preview.published" class="actions">
               <button :disabled="busy || preview.impact?.publishable === false" @click="editPreview">继续编辑</button>
               <button :disabled="busy || !preview.impact?.publishable || !draftEvaluationDate" @click="compareDraft">离线试跑草稿</button>
               <button :disabled="busy || !preview.impact?.publishable" @click="compareBoundaries">试跑全部关键日期</button>
               <button class="primary" :disabled="busy || preview.impact?.publishable === false" @click="publishRule">发布规则版本</button>
             </div>
-            <p v-else class="hint" role="status">新版本已发布。</p>
+            <div v-else class="actions">
+              <p class="hint" role="status">新版本已发布。</p>
+              <button @click="openRuleVersion(preview.published.id)">查看发布记录</button>
+            </div>
             <section v-if="boundaryReview" class="evidence" aria-label="关键日期试跑">
               <p role="status">已试跑 {{ boundaryReview.checks.length }} 个关键日期</p>
               <button :disabled="busy" @click="downloadBoundaryReport">下载草稿试跑报告</button>

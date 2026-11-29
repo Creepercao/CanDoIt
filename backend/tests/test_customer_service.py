@@ -335,6 +335,9 @@ def test_rule_publication_receipt_keeps_the_original_actor_and_note(api):
     retried = api.post(path + "/publish", headers=other, json={**data, "note": "重试说明"}).json()
     assert retried["publication"] == publication
     assert api.get(path, headers=other).json()["publication"] == publication
+    versions = {rule["id"]: rule for rule in api.get(PREFIX + "/staff/rules", headers=other).json()["versions"]}
+    assert versions[result["published"]["id"]]["publication"] == publication
+    assert versions["gift-nov-current"]["publication"] is None
 
 
 def test_quality_retains_failure_evidence_and_reports_regression(api, monkeypatch):
