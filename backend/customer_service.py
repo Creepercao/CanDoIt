@@ -313,6 +313,10 @@ class SupportStore:
                     staff_id TEXT NOT NULL REFERENCES support_staff(id),
                     published_at TEXT NOT NULL, note TEXT
                 );
+                CREATE TABLE IF NOT EXISTS support_rule_reviews (
+                    version_id TEXT PRIMARY KEY REFERENCES support_rule_publications(version_id),
+                    review_sha256 TEXT NOT NULL, report TEXT NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS support_quality_runs (
                     id INTEGER PRIMARY KEY, created_at TEXT NOT NULL, report TEXT NOT NULL
                 );
@@ -546,11 +550,13 @@ class SupportStore:
     @staticmethod
     def _rule_publications(db, version_id=None):
         query = """
-            SELECT version_id, published_at, substr(staff_id, 1, 12) AS publisher, note
-            FROM support_rule_publications
+            SELECT p.version_id, p.published_at, substr(p.staff_id, 1, 12) AS publisher,
+                   p.note, r.review_sha256
+            FROM support_rule_publications p
+            LEFT JOIN support_rule_reviews r ON r.version_id = p.version_id
         """
-        rows = db.execute(query + " WHERE version_id = ?", (version_id,)) if version_id else db.execute(query)
-        return {row["version_id"]: {field: row[field] for field in ("published_at", "publisher", "note")}
+        rows = db.execute(query + " WHERE p.version_id = ?", (version_id,)) if version_id else db.execute(query)
+        return {row["version_id"]: {field: row[field] for field in ("published_at", "publisher", "note", "review_sha256")}
                 for row in rows}
 
     def rule_catalog(self):
@@ -657,7 +663,7 @@ class SupportStore:
                   "starts_at": candidate[5], "ends_at": candidate[6]}
         return current, proposed, cls._draft_hash(draft), window
 
-    def publish_rule(self, draft_id, reviewed_hash, *, staff_id, note=None, review=None):
+    def publish_rule(self, draft_id, reviewed_hash, *, staff_id, note=None, build_review=None):
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             draft = db.execute("SELECT * FROM support_rule_drafts WHERE id = ?", (draft_id,)).fetchone()
@@ -668,8 +674,9 @@ class SupportStore:
             if draft["published_id"]:
                 return draft["published_id"]
             current = self._rules(db)
-            if review is not None:
-                review(*self._draft_quality_snapshot(current, draft))
+            review = None
+            if build_review is not None:
+                review = build_review(*self._draft_quality_snapshot(current, draft))
             else:
                 self._validate_rule_change(current, draft["base_rule_id"], draft["starts_at"], draft["ends_at"])
             rule_id = f"policy-{draft_id}"
@@ -678,7 +685,15 @@ class SupportStore:
             db.execute("UPDATE support_rule_drafts SET published_id = ? WHERE id = ?", (rule_id, draft_id))
             db.execute("INSERT INTO support_rule_publications VALUES (?, ?, ?, ?)",
                        (rule_id, staff_id, datetime.now(timezone.utc).isoformat(), note))
+            if review is not None:
+                db.execute("INSERT INTO support_rule_reviews VALUES (?, ?, ?)",
+                           (rule_id, review["review_sha256"], json.dumps(review, ensure_ascii=False)))
             return rule_id
+
+    def get_rule_review(self, version_id):
+        with self.connect() as db:
+            row = db.execute("SELECT report FROM support_rule_reviews WHERE version_id = ?", (version_id,)).fetchone()
+            return json.loads(row["report"]) if row else None
 
     def record_quality(self, report):
         with self.connect() as db:

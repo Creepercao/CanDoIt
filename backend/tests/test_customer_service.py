@@ -330,6 +330,7 @@ def test_rule_publication_receipt_keeps_the_original_actor_and_note(api):
         "published_at": publication["published_at"],
         "publisher": SupportStore.session_id(operator["X-Demo-Staff"])[:12],
         "note": "活动档期调整",
+        "review_sha256": None,
     }
     assert publication["published_at"].endswith("+00:00")
     retried = api.post(path + "/publish", headers=other, json={**data, "note": "重试说明"}).json()
@@ -441,7 +442,7 @@ def test_draft_boundary_quality_uses_one_snapshot_and_is_read_only(api, monkeypa
     assert api.get(PREFIX + "/staff/quality", headers=operator).json() == []
 
 
-def test_publish_review_rejects_a_stale_catalog_without_publishing(api):
+def test_publish_review_rejects_a_stale_catalog_without_publishing(api, tmp_path):
     operator = staff_session(api)
     root = PREFIX + "/staff/rules/drafts"
     model = {"base_rule_id": "gift-nov-current", "starts_at": "2026-11-24", "body": "实付满 469 元赠旅行装。"}
@@ -458,8 +459,16 @@ def test_publish_review_rejects_a_stale_catalog_without_publishing(api):
     assert unchanged["published"] is None and unchanged["publication"] is None
     assert unchanged["draft_sha256"] == target["draft_sha256"]
     refreshed = api.get(path + "/quality/boundaries", headers=operator).json()
-    assert api.post(path + "/publish", headers=operator,
-                    json={**data, "review_sha256": refreshed["review_sha256"]}).status_code == 200
+    data["review_sha256"] = refreshed["review_sha256"]
+    published = api.post(path + "/publish", headers=operator, json=data)
+    assert published.status_code == 200
+    receipt = published.json()["publication"]
+    assert receipt["review_sha256"] == refreshed["review_sha256"]
+    retried = api.post(path + "/publish", headers=staff_session(api), json={
+        **data, "review_sha256": "0" * 64, "note": "重复请求的说明",
+    })
+    assert retried.json()["publication"] == receipt
+    assert SupportStore(tmp_path / "support.sqlite").get_rule_review(published.json()["published"]["id"]) == refreshed
 
 
 def test_boundary_report_exports_reviewed_result_and_rejects_a_new_catalog(api):

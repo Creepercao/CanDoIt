@@ -225,9 +225,10 @@ def preview_draft(draft_id: UUID, staff: Staff):
 @router.post("/staff/rules/drafts/{draft_id}/publish")
 def publish_draft(draft_id: UUID, request: PublishRule, staff: Staff):
     try:
-        review = (partial(review_draft_boundaries, expected_sha256=request.review_sha256)
-                  if request.review_sha256 else None)
-        staff.store.publish_rule(draft_id.hex, request.draft_sha256, staff_id=staff.id, note=request.note, review=review)
+        build_review = (partial(review_draft_boundaries, expected_sha256=request.review_sha256)
+                        if request.review_sha256 else None)
+        staff.store.publish_rule(draft_id.hex, request.draft_sha256, staff_id=staff.id,
+                                 note=request.note, build_review=build_review)
         return staff.store.preview_rule(draft_id.hex)
     except LookupError as exc:
         raise HTTPException(404, str(exc)) from exc
