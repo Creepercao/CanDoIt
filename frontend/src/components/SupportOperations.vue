@@ -137,6 +137,7 @@ async function publishRule() {
     preview.value = await request(`/rules/drafts/${preview.value.draft.id}/publish`, 'post', {
       draft_sha256: preview.value.draft_sha256,
       note: publicationNote.value.trim() || null,
+      review_sha256: boundaryReview.value?.review_sha256 || null,
     })
     resetDraftReview('')
     catalog.value = await request('/rules')
@@ -222,6 +223,13 @@ async function downloadBoundaryReport() {
     const params = new URLSearchParams({ review_sha256: boundaryReview.value.review_sha256 })
     const content = await request(`/rules/drafts/${id}/quality/boundaries/report?${params}`)
     downloadMarkdown(content, `customer-draft-${id}.md`)
+  })
+}
+
+async function downloadPublishedReport(versionId) {
+  await perform(async () => {
+    const content = await request(`/rules/versions/${versionId}/report`)
+    downloadMarkdown(content, `customer-rule-${versionId}.md`)
   })
 }
 
@@ -314,6 +322,8 @@ function ruleState(rule) {
             <div v-if="rule.publication" class="evidence">
               <p class="hint">{{ timeLabel(rule.publication.published_at) }} · 模拟客服 {{ rule.publication.publisher }}</p>
               <p v-if="rule.publication.note">{{ rule.publication.note }}</p>
+              <button v-if="rule.publication.review_sha256" :disabled="busy"
+                @click="downloadPublishedReport(rule.id)">下载归档试跑报告</button>
             </div>
             <div v-if="rule.previous_id || rule.next_id" class="actions">
               <button v-if="rule.previous_id" @click="openRuleVersion(rule.previous_id)">查看上一版</button>
@@ -364,11 +374,12 @@ function ruleState(rule) {
               <button class="primary" :disabled="busy || preview.impact?.publishable === false" @click="publishRule">发布规则版本</button>
             </div>
             <div v-else class="actions">
-              <p class="hint" role="status">新版本已发布。</p>
+              <p class="hint" role="status">新版本已发布。<span v-if="preview.publication?.review_sha256">试跑结果已归档。</span></p>
               <button @click="openRuleVersion(preview.published.id)">查看发布记录</button>
             </div>
             <section v-if="boundaryReview" class="evidence" aria-label="关键日期试跑">
               <p role="status">已试跑 {{ boundaryReview.checks.length }} 个关键日期</p>
+              <p class="hint">发布时会核验并归档这次试跑结果。</p>
               <button :disabled="busy" @click="downloadBoundaryReport">下载草稿试跑报告</button>
               <button v-for="check in boundaryReview.checks" :key="check.evaluation_date" class="queue-row"
                 :disabled="busy" :aria-pressed="draftQuality === check" @click="showBoundary(check)">
