@@ -441,6 +441,27 @@ def test_draft_boundary_quality_uses_one_snapshot_and_is_read_only(api, monkeypa
     assert api.get(PREFIX + "/staff/quality", headers=operator).json() == []
 
 
+def test_publish_review_rejects_a_stale_catalog_without_publishing(api):
+    operator = staff_session(api)
+    root = PREFIX + "/staff/rules/drafts"
+    model = {"base_rule_id": "gift-nov-current", "starts_at": "2026-11-24", "body": "实付满 469 元赠旅行装。"}
+    target = api.post(root, headers=operator, json=model).json()
+    path = f"{root}/{target['draft']['id']}"
+    review = api.get(path + "/quality/boundaries", headers=operator).json()
+    other = api.post(root, headers=operator, json={**model, "base_rule_id": "gift-live"}).json()
+    assert api.post(f"{root}/{other['draft']['id']}/publish", headers=operator,
+                    json={"draft_sha256": other["draft_sha256"]}).status_code == 200
+    data = {"draft_sha256": target["draft_sha256"], "review_sha256": review["review_sha256"]}
+    rejected = api.post(path + "/publish", headers=operator, json=data)
+    assert rejected.status_code == 409 and "重新试跑" in rejected.json()["detail"]
+    unchanged = api.get(path, headers=operator).json()
+    assert unchanged["published"] is None and unchanged["publication"] is None
+    assert unchanged["draft_sha256"] == target["draft_sha256"]
+    refreshed = api.get(path + "/quality/boundaries", headers=operator).json()
+    assert api.post(path + "/publish", headers=operator,
+                    json={**data, "review_sha256": refreshed["review_sha256"]}).status_code == 200
+
+
 def test_boundary_report_exports_reviewed_result_and_rejects_a_new_catalog(api):
     operator = staff_session(api)
     root = PREFIX + "/staff/rules/drafts"

@@ -645,16 +645,19 @@ class SupportStore:
                 raise LookupError("找不到该规则草稿。")
             if draft["published_id"]:
                 raise ValueError("该草稿已发布，无法试算发布前影响。")
-            current = self._rules(db)
-            base = self._validate_rule_change(current, draft["base_rule_id"], draft["starts_at"], draft["ends_at"])
-            previous, candidate = self._replace_rule(base, f"policy-{draft_id}", draft["starts_at"],
-                                                     draft["ends_at"], draft["body"])
-            proposed = tuple(previous if rule[0] == base[0] else rule for rule in current) + (candidate,)
-            window = {"base_end": base[6], "cutoff": previous[6],
-                      "starts_at": candidate[5], "ends_at": candidate[6]}
-            return current, proposed, self._draft_hash(draft), window
+            return self._draft_quality_snapshot(self._rules(db), draft)
 
-    def publish_rule(self, draft_id, reviewed_hash, *, staff_id, note=None):
+    @classmethod
+    def _draft_quality_snapshot(cls, current, draft):
+        base = cls._validate_rule_change(current, draft["base_rule_id"], draft["starts_at"], draft["ends_at"])
+        previous, candidate = cls._replace_rule(base, f"policy-{draft['id']}", draft["starts_at"],
+                                                draft["ends_at"], draft["body"])
+        proposed = tuple(previous if rule[0] == base[0] else rule for rule in current) + (candidate,)
+        window = {"base_end": base[6], "cutoff": previous[6],
+                  "starts_at": candidate[5], "ends_at": candidate[6]}
+        return current, proposed, cls._draft_hash(draft), window
+
+    def publish_rule(self, draft_id, reviewed_hash, *, staff_id, note=None, review=None):
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             draft = db.execute("SELECT * FROM support_rule_drafts WHERE id = ?", (draft_id,)).fetchone()
@@ -664,7 +667,11 @@ class SupportStore:
                 raise ValueError("草稿有更新，请重新预览后发布。")
             if draft["published_id"]:
                 return draft["published_id"]
-            self._validate_rule_change(self._rules(db), draft["base_rule_id"], draft["starts_at"], draft["ends_at"])
+            current = self._rules(db)
+            if review is not None:
+                review(*self._draft_quality_snapshot(current, draft))
+            else:
+                self._validate_rule_change(current, draft["base_rule_id"], draft["starts_at"], draft["ends_at"])
             rule_id = f"policy-{draft_id}"
             db.execute("INSERT INTO support_rule_versions VALUES (?, ?, ?, ?, ?)",
                        (rule_id, draft["base_rule_id"], draft["starts_at"], draft["ends_at"], draft["body"]))
