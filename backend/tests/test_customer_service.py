@@ -313,6 +313,30 @@ def test_rule_draft_preview_publish_and_historical_preservation(api):
     assert report["passed"] == report["total"] and report["policy_recall_at_1"] == 1
 
 
+def test_rule_publication_receipt_keeps_the_original_actor_and_note(api):
+    operator = staff_session(api)
+    other = staff_session(api)
+    root = PREFIX + "/staff/rules/drafts"
+    draft = api.post(root, headers=operator, json={
+        "base_rule_id": "gift-nov-current", "starts_at": "2026-11-23", "body": "满赠规则更新。",
+    }).json()
+    path = f"{root}/{draft['draft']['id']}"
+    assert draft["publication"] is None
+    data = {"draft_sha256": draft["draft_sha256"], "note": "  活动档期调整  "}
+    assert api.post(path + "/publish", headers=operator, json={**data, "note": " "}).status_code == 422
+    result = api.post(path + "/publish", headers=operator, json=data).json()
+    publication = result["publication"]
+    assert publication == {
+        "published_at": publication["published_at"],
+        "publisher": SupportStore.session_id(operator["X-Demo-Staff"])[:12],
+        "note": "活动档期调整",
+    }
+    assert publication["published_at"].endswith("+00:00")
+    retried = api.post(path + "/publish", headers=other, json={**data, "note": "重试说明"}).json()
+    assert retried["publication"] == publication
+    assert api.get(path, headers=other).json()["publication"] == publication
+
+
 def test_quality_retains_failure_evidence_and_reports_regression(api, monkeypatch):
     import backend.customer_quality as quality
     operator = staff_session(api)

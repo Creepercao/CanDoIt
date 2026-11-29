@@ -308,6 +308,11 @@ class SupportStore:
                     id TEXT PRIMARY KEY, base_rule_id TEXT NOT NULL, starts_at TEXT NOT NULL,
                     ends_at TEXT, body TEXT NOT NULL, published_id TEXT REFERENCES support_rule_versions(id)
                 );
+                CREATE TABLE IF NOT EXISTS support_rule_publications (
+                    version_id TEXT PRIMARY KEY REFERENCES support_rule_versions(id),
+                    staff_id TEXT NOT NULL REFERENCES support_staff(id),
+                    published_at TEXT NOT NULL, note TEXT
+                );
                 CREATE TABLE IF NOT EXISTS support_quality_runs (
                     id INTEGER PRIMARY KEY, created_at TEXT NOT NULL, report TEXT NOT NULL
                 );
@@ -608,8 +613,13 @@ class SupportStore:
                     impact = {"publishable": True, "old_ends_at": previous[6], "new_starts_at": draft["starts_at"],
                               "gap": {"starts_at": previous[6], "ends_at": draft["starts_at"]}
                               if previous[6] < draft["starts_at"] else None}
+            publication = db.execute("""
+                SELECT published_at, substr(staff_id, 1, 12) AS publisher, note
+                FROM support_rule_publications WHERE version_id = ?
+            """, (draft["published_id"],)).fetchone()
             return {"draft": dict(draft), "draft_sha256": self._draft_hash(draft), "previous": self._rule_dict(base),
                     "impact": impact,
+                    "publication": dict(publication) if publication else None,
                     "published": next((self._rule_dict(rule) for rule in rules if rule[0] == draft["published_id"]), None)}
 
     @staticmethod
@@ -634,7 +644,7 @@ class SupportStore:
                       "starts_at": candidate[5], "ends_at": candidate[6]}
             return current, proposed, self._draft_hash(draft), window
 
-    def publish_rule(self, draft_id, reviewed_hash):
+    def publish_rule(self, draft_id, reviewed_hash, *, staff_id, note=None):
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             draft = db.execute("SELECT * FROM support_rule_drafts WHERE id = ?", (draft_id,)).fetchone()
@@ -649,6 +659,8 @@ class SupportStore:
             db.execute("INSERT INTO support_rule_versions VALUES (?, ?, ?, ?, ?)",
                        (rule_id, draft["base_rule_id"], draft["starts_at"], draft["ends_at"], draft["body"]))
             db.execute("UPDATE support_rule_drafts SET published_id = ? WHERE id = ?", (rule_id, draft_id))
+            db.execute("INSERT INTO support_rule_publications VALUES (?, ?, ?, ?)",
+                       (rule_id, staff_id, datetime.now(timezone.utc).isoformat(), note))
             return rule_id
 
     def record_quality(self, report):
