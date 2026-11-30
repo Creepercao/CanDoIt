@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, ref } from 'vue'
 import { customerServiceRequest } from '../api/index.js'
 
 const staffKey = 'candoit-support-staff'
@@ -11,6 +11,9 @@ const queue = ref([])
 const active = ref(null)
 const reply = ref('')
 const catalog = ref(null)
+const catalogDate = ref('')
+const ruleQuery = ref('')
+const ruleStatus = ref('')
 const editor = ref(null)
 const preview = ref(null)
 const draftQuality = ref(null)
@@ -22,11 +25,19 @@ const report = ref(null)
 const failedOnly = ref(false)
 const statuses = { pending: '待受理', in_progress: '处理中', resolved: '已结单' }
 const categories = { gift: '活动', returns: '售后', product: '商品' }
+const ruleStates = { active: '生效中', scheduled: '待生效', expired: '历史版本' }
 const channels = { web: '品牌商城', live: '直播间' }
 const products = { cream: '舒缓面霜', cleanser: '氨基酸洁面' }
 const checkNames = { kind: '处理分支', rule_id: '规则版本', date: '规则核对日期', text: '回复内容', excerpt: '引用原文', order_id: '订单号', status: '售后状态', first_kind: '第一轮处理', private_data: '订单隔离' }
 checkNames.checks = '待核实项'
 const cases = computed(() => report.value?.cases.filter(item => !failedOnly.value || !item.passed) || [])
+const visibleRules = computed(() => {
+  const query = ruleQuery.value.trim().toLowerCase()
+  return catalog.value?.versions.filter(rule => {
+    if (ruleStatus.value && rule.state !== ruleStatus.value) return false
+    return !query || [rule.id, rule.title, rule.body].some(value => value.toLowerCase().includes(query))
+  }) || []
+})
 
 function request(path, method = 'get', data) {
   return customerServiceRequest(`/staff${path}`, { staff: staff.value, method, data })
@@ -74,12 +85,18 @@ async function chooseTab(name) {
   tab.value = name
   await perform(async () => {
     if (name === 'tickets') await reloadQueue()
-    if (name === 'rules') catalog.value = await request('/rules')
+    if (name === 'rules') await reloadCatalog()
     if (name === 'quality') {
       runs.value = await request('/quality')
       report.value = runs.value[0] || null
     }
   })
+}
+
+async function reloadCatalog(day = catalog.value?.evaluation_date) {
+  const path = day ? `/rules?${new URLSearchParams({ as_of: day })}` : '/rules'
+  catalog.value = await request(path)
+  catalogDate.value = catalog.value.evaluation_date
 }
 
 async function showTicket(ticket) {
@@ -119,7 +136,7 @@ async function saveDraft() {
     })
     resetDraftReview(preview.value.draft.starts_at)
     editor.value = null
-    catalog.value = await request('/rules')
+    await reloadCatalog()
   })
 }
 
@@ -140,7 +157,7 @@ async function publishRule() {
       review_sha256: boundaryReview.value?.review_sha256 || null,
     })
     resetDraftReview('')
-    catalog.value = await request('/rules')
+    await reloadCatalog()
   })
 }
 
@@ -150,7 +167,12 @@ function editPreview() {
     title: preview.value.previous.title, ends_at: preview.value.draft.ends_at || '' }
 }
 
-function openRuleVersion(id) {
+async function openRuleVersion(id) {
+  if (!visibleRules.value.some(rule => rule.id === id)) {
+    ruleQuery.value = ''
+    ruleStatus.value = ''
+    await nextTick()
+  }
   const version = document.getElementById(`support-rule-${id}`)
   if (!version) return
   version.open = true
@@ -248,11 +270,6 @@ function timeLabel(value) {
   return new Intl.DateTimeFormat('zh-CN', { dateStyle: 'short', timeStyle: 'medium' }).format(new Date(value))
 }
 
-function ruleState(rule) {
-  if (rule.starts_at > catalog.value.demo_date) return '待生效'
-  if (rule.ends_at && rule.ends_at <= catalog.value.demo_date) return '历史版本'
-  return '生效中'
-}
 </script>
 
 <template>
@@ -313,9 +330,22 @@ function ruleState(rule) {
 
       <div v-else-if="tab === 'rules' && catalog" class="split">
         <section class="panel">
-          <header><h2>发布记录</h2><span class="hint">{{ catalog.demo_date }}</span></header>
-          <details v-for="rule in catalog.versions" :id="`support-rule-${rule.id}`" :key="rule.id" class="record">
-            <summary>{{ rule.title }} <span class="label">{{ ruleState(rule) }}</span></summary>
+          <header><h2>发布记录</h2><span class="hint">{{ catalog.evaluation_date }}</span></header>
+          <form class="actions" aria-label="规则核对日期" @submit.prevent="perform(() => reloadCatalog(catalogDate))">
+            <label>核对日期<input v-model="catalogDate" type="date" required :disabled="busy" /></label>
+            <button :disabled="busy">查看</button>
+            <button type="button" :disabled="busy" @click="perform(() => reloadCatalog(catalog.demo_date))">演示日期</button>
+          </form>
+          <div class="actions" aria-label="筛选发布记录">
+            <label>搜索版本<input v-model="ruleQuery" type="search" placeholder="编号、标题或正文" /></label>
+            <label>状态<select v-model="ruleStatus">
+              <option value="">全部</option>
+              <option v-for="(label, state) in ruleStates" :key="state" :value="state">{{ label }}</option>
+            </select></label>
+          </div>
+          <p v-if="!visibleRules.length" class="hint" role="status">没有符合条件的规则版本。</p>
+          <details v-for="rule in visibleRules" :id="`support-rule-${rule.id}`" :key="rule.id" class="record">
+            <summary>{{ rule.title }} <span class="label">{{ ruleStates[rule.state] }}</span></summary>
             <small>{{ categories[rule.topic] }} · {{ channels[rule.channel] || '全渠道' }} · {{ products[rule.product] || '全商品' }}</small>
             <p>{{ rule.starts_at }} 生效<span v-if="rule.ends_at">，{{ rule.ends_at }} 起失效</span></p>
             <p>{{ rule.body }}</p><code>{{ rule.id }}</code>
