@@ -341,6 +341,28 @@ def test_rule_catalog_can_be_viewed_at_an_effective_date(api):
         assert versions["gift-nov-current"]["next_id"] == version
 
 
+def test_rule_comparison_only_reports_gaps_between_adjacent_versions(api):
+    operator = staff_session(api)
+    root = PREFIX + "/staff/rules"
+    draft = api.post(root + "/drafts", headers=operator, json={
+        "base_rule_id": "gift-nov-current", "starts_at": "2026-12-03", "body": "单笔实付满 469 元赠旅行装。",
+    }).json()
+    published = api.post(f"{root}/drafts/{draft['draft']['id']}/publish", headers=operator,
+                         json={"draft_sha256": draft["draft_sha256"]}).json()["published"]["id"]
+    path = f"{root}/versions/{published}/compare"
+    params = {"with_id": "gift-nov-current"}
+    assert api.get(path, params=params).status_code == 401
+    pair = api.get(path, params=params, headers=operator).json()
+    assert pair["previous"]["id"] == "gift-nov-current" and pair["next"]["id"] == published
+    assert pair["gap"] == {"starts_at": "2026-12-01", "ends_at": "2026-12-03"}
+    assert pair["intermediate_versions"] == 0
+    older = api.get(path, params={"with_id": "gift-nov-old"}, headers=operator).json()
+    assert older["intermediate_versions"] == 1 and older["gap"] is None
+    for invalid in ("gift-live", published):
+        assert api.get(path, params={"with_id": invalid}, headers=operator).status_code == 409
+    assert api.get(path, params={"with_id": "missing"}, headers=operator).status_code == 404
+
+
 def test_rule_publication_receipt_keeps_the_original_actor_and_note(api):
     operator = staff_session(api)
     other = staff_session(api)

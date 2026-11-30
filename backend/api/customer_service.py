@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Path as ApiPath, Response
+from fastapi import APIRouter, Depends, Header, HTTPException, Path as ApiPath, Query, Response
 from pydantic import BaseModel, Field, StringConstraints
 
 from backend.customer_quality import compare_draft_quality, review_draft_boundaries, run_quality
@@ -198,6 +198,17 @@ def export_published_rule_report(version_id: Annotated[str, ApiPath(min_length=1
     if result is None:
         raise HTTPException(404, "该规则版本没有归档的试跑报告。")
     return markdown_download(render_boundary_report(result), f"customer-rule-{version_id}.md")
+
+
+@router.get("/staff/rules/versions/{version_id}/compare")
+def compare_rule_versions(version_id: Annotated[str, ApiPath(min_length=1, max_length=64)],
+                          with_id: Annotated[str, Query(min_length=1, max_length=64)], staff: Staff):
+    try:
+        return staff.store.compare_rule_versions(version_id, with_id)
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
 
 
 @router.post("/staff/rules/drafts", status_code=201)

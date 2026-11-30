@@ -548,6 +548,10 @@ class SupportStore:
         return dict(zip(keys, rule))
 
     @staticmethod
+    def _rule_scope(rule):
+        return rule[1], rule[3], rule[4]
+
+    @staticmethod
     def _rule_publications(db, version_id=None):
         query = """
             SELECT p.version_id, p.published_at, substr(p.staff_id, 1, 12) AS publisher,
@@ -574,7 +578,7 @@ class SupportStore:
             rules = self._rules(db)
             grouped = {}
             for rule in sorted(rules, key=lambda row: row[5]):
-                grouped.setdefault((rule[1], rule[3], rule[4]), []).append(rule[0])
+                grouped.setdefault(self._rule_scope(rule), []).append(rule[0])
             lineage = {}
             for versions in grouped.values():
                 for i, rule_id in enumerate(versions):
@@ -588,13 +592,27 @@ class SupportStore:
                                   "publication": publications.get(rule[0])} for rule in reversed(rules)],
                     "drafts": [dict(row) for row in db.execute("SELECT * FROM support_rule_drafts ORDER BY rowid DESC")]}
 
-    @staticmethod
-    def _validate_rule_change(rules, base_id, starts_at, ends_at):
+    def compare_rule_versions(self, first_id, second_id):
+        rules = self.rules()
+        versions = {rule[0]: rule for rule in rules}
+        if first_id not in versions or second_id not in versions:
+            raise LookupError("找不到要比对的规则版本。")
+        left, right = sorted((versions[first_id], versions[second_id]), key=lambda rule: rule[5])
+        scope = self._rule_scope(left)
+        if first_id == second_id or self._rule_scope(right) != scope:
+            raise ValueError("请选择同一适用范围下的两个不同版本。")
+        intermediate = sum(self._rule_scope(rule) == scope and left[5] < rule[5] < right[5] for rule in rules)
+        gap = {"starts_at": left[6], "ends_at": right[5]} if not intermediate and left[6] and left[6] < right[5] else None
+        return {"previous": self._rule_dict(left), "next": self._rule_dict(right),
+                "intermediate_versions": intermediate, "gap": gap}
+
+    @classmethod
+    def _validate_rule_change(cls, rules, base_id, starts_at, ends_at):
         base = next((rule for rule in rules if rule[0] == base_id), None)
         if base is None:
             raise LookupError("找不到要更新的规则版本。")
-        scope = (base[1], base[3], base[4])
-        if any((rule[1], rule[3], rule[4]) == scope and rule[5] > base[5] for rule in rules):
+        scope = cls._rule_scope(base)
+        if any(cls._rule_scope(rule) == scope and rule[5] > base[5] for rule in rules):
             raise ValueError("该规则已有更新版本，请基于最新版本建立草稿。")
         # Existing orders retain the effective rules of their purchase dates.
         if starts_at <= base[5] or starts_at < DEMO_DATE.isoformat() or (ends_at and ends_at <= starts_at):
