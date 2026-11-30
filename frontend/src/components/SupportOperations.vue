@@ -120,15 +120,15 @@ async function ticketAction(action) {
   })
 }
 
-function startDraft(rule) {
-  preview.value = null
-  publicationNote.value = ''
-  resetDraftReview('')
-  editor.value = {
-    base_rule_id: rule.id, title: rule.title, body: rule.body,
-    starts_at: catalog.value.demo_date,
-    ends_at: rule.ends_at > catalog.value.demo_date ? rule.ends_at : '',
-  }
+async function startDraft(rule) {
+  await perform(async () => {
+    const template = await request(`/rules/versions/${rule.id}/draft-template`)
+    preview.value = null
+    resetDraftReview('')
+    const reused = template.source_rule_id !== template.base_rule_id
+    publicationNote.value = reused ? `沿用规则版本 ${template.source_rule_id} 的正文` : ''
+    editor.value = { ...template, min_start: template.starts_at, ends_at: template.ends_at || '' }
+  })
 }
 
 async function saveDraft() {
@@ -404,13 +404,17 @@ function timeLabel(value) {
               </template>
             </section>
             <button v-if="rule.replaceable" class="block-button" :disabled="busy" @click="startDraft(rule)">新建版本草稿</button>
+            <button v-else class="block-button" :disabled="busy" @click="startDraft(rule)">用此版本正文起草</button>
           </details>
         </section>
         <section class="panel">
           <header><h2>政策草稿</h2></header>
           <form v-if="editor" class="draft" @submit.prevent="saveDraft">
             <h3>{{ editor.title }}</h3>
-            <label>生效日期<input v-model="editor.starts_at" type="date" :min="catalog.demo_date" required /></label>
+            <p v-if="editor.source_rule_id && editor.source_rule_id !== editor.base_rule_id" class="hint">
+              沿用 {{ editor.source_rule_id }} 的正文，基于最新版本 {{ editor.base_rule_id }} 起草。
+            </p>
+            <label>生效日期<input v-model="editor.starts_at" type="date" :min="editor.min_start || catalog.demo_date" required /></label>
             <label>失效日期（选填）<input v-model="editor.ends_at" type="date" /></label>
             <label>规则正文<textarea v-model="editor.body" rows="5" maxlength="1000" required /></label>
             <div class="actions"><button class="primary" :disabled="busy || !editor.body.trim()">保存并预览</button>

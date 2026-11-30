@@ -1,7 +1,7 @@
 """Local e-commerce support workflow using synthetic shop data."""
 
 from contextlib import closing, contextmanager
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from difflib import SequenceMatcher
 from functools import lru_cache
 import hashlib
@@ -621,6 +621,21 @@ class SupportStore:
             if kind == "equal":
                 changes.append({"kind": "unchanged", "lines": new_lines[new_start:new_end]})
         return changes
+
+    def rule_draft_template(self, source_id):
+        rules = self.rules()
+        source = next((rule for rule in rules if rule[0] == source_id), None)
+        if source is None:
+            raise LookupError("找不到要沿用的规则版本。")
+        scope = self._rule_scope(source)
+        latest = max((rule for rule in rules if self._rule_scope(rule) == scope), key=lambda rule: rule[5])
+        latest_start = date.fromisoformat(latest[5])
+        if latest_start == date.max:
+            raise ValueError("最新版本已使用可选的最晚生效日期。")
+        start = max(DEMO_DATE, latest_start + timedelta(days=1)).isoformat()
+        return {"base_rule_id": latest[0], "source_rule_id": source_id, "title": latest[2],
+                "starts_at": start, "ends_at": latest[6] if latest[6] and latest[6] > start else None,
+                "body": source[7]}
 
     @classmethod
     def _validate_rule_change(cls, rules, base_id, starts_at, ends_at):

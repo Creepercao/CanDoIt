@@ -393,6 +393,34 @@ def test_rule_comparison_preserves_unchanged_lines_and_marks_text_changes(api):
     assert [block["kind"] for block in pair["body_changes"]] == ["unchanged"]
 
 
+def test_rule_template_reuses_body_on_latest_scope_without_rewriting_history(api):
+    operator = staff_session(api)
+    customer, _ = session(api)
+    root = PREFIX + "/staff/rules"
+    draft = api.post(root + "/drafts", headers=operator, json={
+        "base_rule_id": "gift-nov-current", "starts_at": "2026-11-23", "ends_at": "2026-12-01",
+        "body": "单笔实付满 469 元赠旅行装。",
+    }).json()
+    published = api.post(f"{root}/drafts/{draft['draft']['id']}/publish", headers=operator,
+                         json={"draft_sha256": draft["draft_sha256"]}).json()["published"]
+    path = root + "/versions/gift-nov-old/draft-template"
+    assert api.get(path, headers=customer).status_code == 401
+    result = api.get(path, headers=operator).json()
+    assert result["source_rule_id"] == "gift-nov-old"
+    assert result["base_rule_id"] == published["id"]
+    assert result["starts_at"] == "2026-11-24" and result["ends_at"] == "2026-12-01"
+    assert "299" in result["body"]
+    assert len(api.get(root, headers=operator).json()["drafts"]) == 1
+
+    payload = {key: result[key] for key in ("base_rule_id", "starts_at", "ends_at", "body")}
+    reused = api.post(root + "/drafts", headers=operator, json=payload).json()
+    assert reused["draft"]["base_rule_id"] == published["id"] and reused["impact"]["publishable"]
+    assert api.post(f"{root}/drafts/{reused['draft']['id']}/publish", headers=operator,
+                    json={"draft_sha256": reused["draft_sha256"]}).status_code == 200
+    assert ask(api, customer, "现在满多少送赠品？")["citation"]["rule_id"] == published["id"]
+    assert ask(api, customer, "DEMO-1001 下单时有什么赠品规则？")["citation"]["rule_id"] == "gift-nov-old"
+
+
 def test_rule_publication_receipt_keeps_the_original_actor_and_note(api):
     operator = staff_session(api)
     other = staff_session(api)

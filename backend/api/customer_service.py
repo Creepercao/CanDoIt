@@ -211,6 +211,16 @@ def compare_rule_versions(version_id: Annotated[str, ApiPath(min_length=1, max_l
         raise HTTPException(409, str(exc)) from exc
 
 
+@router.get("/staff/rules/versions/{version_id}/draft-template")
+def get_version_draft_template(version_id: Annotated[str, ApiPath(min_length=1, max_length=64)], staff: Staff):
+    try:
+        return staff.store.rule_draft_template(version_id)
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
 @router.post("/staff/rules/drafts", status_code=201)
 def save_draft(request: RuleDraft, staff: Staff):
     return write_draft(request, staff.store)
