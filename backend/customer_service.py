@@ -2,6 +2,7 @@
 
 from contextlib import closing, contextmanager
 from datetime import date, datetime, timezone
+from difflib import SequenceMatcher
 from functools import lru_cache
 import hashlib
 import json
@@ -604,7 +605,22 @@ class SupportStore:
         intermediate = sum(self._rule_scope(rule) == scope and left[5] < rule[5] < right[5] for rule in rules)
         gap = {"starts_at": left[6], "ends_at": right[5]} if not intermediate and left[6] and left[6] < right[5] else None
         return {"previous": self._rule_dict(left), "next": self._rule_dict(right),
-                "intermediate_versions": intermediate, "gap": gap}
+                "intermediate_versions": intermediate, "gap": gap,
+                "body_changes": self._rule_body_changes(left[7], right[7])}
+
+    @staticmethod
+    def _rule_body_changes(before, after):
+        old_lines, new_lines = before.splitlines(), after.splitlines()
+        changes = []
+        for kind, old_start, old_end, new_start, new_end in SequenceMatcher(
+                None, old_lines, new_lines, autojunk=False).get_opcodes():
+            if kind in ("delete", "replace"):
+                changes.append({"kind": "deleted", "lines": old_lines[old_start:old_end]})
+            if kind in ("insert", "replace"):
+                changes.append({"kind": "added", "lines": new_lines[new_start:new_end]})
+            if kind == "equal":
+                changes.append({"kind": "unchanged", "lines": new_lines[new_start:new_end]})
+        return changes
 
     @classmethod
     def _validate_rule_change(cls, rules, base_id, starts_at, ends_at):

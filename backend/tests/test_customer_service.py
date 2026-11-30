@@ -363,6 +363,36 @@ def test_rule_comparison_only_reports_gaps_between_adjacent_versions(api):
     assert api.get(path, params={"with_id": "missing"}, headers=operator).status_code == 404
 
 
+def test_rule_comparison_preserves_unchanged_lines_and_marks_text_changes(api):
+    operator = staff_session(api)
+    root = PREFIX + "/staff/rules"
+    base = "returns-web"
+    published = []
+    for start, body in (
+        ("2026-11-23", "提交退换申请。\n核对订单。\n以审核结果为准。"),
+        ("2026-11-24", "提交退换申请。\n同时核对订单和商品状态。\n以审核结果为准。\n可查询处理进度。"),
+        ("2026-11-25", "提交退换申请。\n同时核对订单和商品状态。\n以审核结果为准。\n可查询处理进度。"),
+    ):
+        draft = api.post(root + "/drafts", headers=operator, json={
+            "base_rule_id": base, "starts_at": start, "body": body,
+        }).json()
+        response = api.post(f"{root}/drafts/{draft['draft']['id']}/publish", headers=operator,
+                            json={"draft_sha256": draft["draft_sha256"]}).json()
+        base = response["published"]["id"]
+        published.append(base)
+    previous, updated, same = published
+    pair = api.get(f"{root}/versions/{previous}/compare", params={"with_id": updated}, headers=operator).json()
+    assert pair["body_changes"] == [
+        {"kind": "unchanged", "lines": ["提交退换申请。"]},
+        {"kind": "deleted", "lines": ["核对订单。"]},
+        {"kind": "added", "lines": ["同时核对订单和商品状态。"]},
+        {"kind": "unchanged", "lines": ["以审核结果为准。"]},
+        {"kind": "added", "lines": ["可查询处理进度。"]},
+    ]
+    pair = api.get(f"{root}/versions/{same}/compare", params={"with_id": updated}, headers=operator).json()
+    assert [block["kind"] for block in pair["body_changes"]] == ["unchanged"]
+
+
 def test_rule_publication_receipt_keeps_the_original_actor_and_note(api):
     operator = staff_session(api)
     other = staff_session(api)
