@@ -559,7 +559,16 @@ class SupportStore:
         return {row["version_id"]: {field: row[field] for field in ("published_at", "publisher", "note", "review_sha256")}
                 for row in rows}
 
-    def rule_catalog(self):
+    @staticmethod
+    def _rule_state(rule, day):
+        if day < rule[5]:
+            return "scheduled"
+        if rule[6] is not None and day >= rule[6]:
+            return "expired"
+        return "active"
+
+    def rule_catalog(self, *, as_of=DEMO_DATE):
+        day = as_of.isoformat()
         with self.connect() as db:
             db.execute("BEGIN")
             rules = self._rules(db)
@@ -573,8 +582,9 @@ class SupportStore:
                                         "next_id": versions[i + 1] if i + 1 < len(versions) else None,
                                         "replaceable": i == len(versions) - 1}
             publications = self._rule_publications(db)
-            return {"demo_date": DEMO_DATE.isoformat(),
+            return {"demo_date": DEMO_DATE.isoformat(), "evaluation_date": day,
                     "versions": [{**self._rule_dict(rule), **lineage[rule[0]],
+                                  "state": self._rule_state(rule, day),
                                   "publication": publications.get(rule[0])} for rule in reversed(rules)],
                     "drafts": [dict(row) for row in db.execute("SELECT * FROM support_rule_drafts ORDER BY rowid DESC")]}
 

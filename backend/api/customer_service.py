@@ -188,8 +188,8 @@ def handle_ticket(ticket_id: UUID, request: StaffAction, staff: Staff):
 
 
 @router.get("/staff/rules")
-def rule_catalog(staff: Staff):
-    return staff.store.rule_catalog()
+def rule_catalog(staff: Staff, as_of: date = DEMO_DATE):
+    return staff.store.rule_catalog(as_of=as_of)
 
 
 @router.get("/staff/rules/versions/{version_id}/report")

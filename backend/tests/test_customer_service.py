@@ -313,6 +313,34 @@ def test_rule_draft_preview_publish_and_historical_preservation(api):
     assert report["passed"] == report["total"] and report["policy_recall_at_1"] == 1
 
 
+def test_rule_catalog_can_be_viewed_at_an_effective_date(api):
+    operator = staff_session(api)
+    root = PREFIX + "/staff/rules"
+    draft = api.post(root + "/drafts", headers=operator, json={
+        "base_rule_id": "gift-nov-current", "starts_at": "2026-12-03", "ends_at": "2026-12-08",
+        "body": "满赠规则更新。",
+    }).json()
+    result = api.post(f"{root}/drafts/{draft['draft']['id']}/publish", headers=operator,
+                      json={"draft_sha256": draft["draft_sha256"]}).json()
+    version = result["published"]["id"]
+    assert api.get(root, params={"as_of": "2026-12-43"}, headers=operator).status_code == 422
+    assert api.get(root, params={"as_of": "2026-12-03"}).status_code == 401
+    expected = {
+        "2026-11-23": ("active", "scheduled"),
+        "2026-12-01": ("expired", "scheduled"),
+        "2026-12-03": ("expired", "active"),
+        "2026-12-08": ("expired", "expired"),
+    }
+    for day, states in expected.items():
+        catalog = api.get(root, params={"as_of": day}, headers=operator).json()
+        assert catalog["demo_date"] == "2026-11-23"
+        assert catalog["evaluation_date"] == day
+        versions = {rule["id"]: rule for rule in catalog["versions"]}
+        assert (versions["gift-nov-current"]["state"], versions[version]["state"]) == states
+        assert versions["returns-web"]["state"] == "active"
+        assert versions["gift-nov-current"]["next_id"] == version
+
+
 def test_rule_publication_receipt_keeps_the_original_actor_and_note(api):
     operator = staff_session(api)
     other = staff_session(api)
