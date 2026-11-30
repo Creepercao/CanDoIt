@@ -14,6 +14,7 @@ const catalog = ref(null)
 const catalogDate = ref('')
 const ruleQuery = ref('')
 const ruleStatus = ref('')
+const versionComparison = ref(null)
 const editor = ref(null)
 const preview = ref(null)
 const draftQuality = ref(null)
@@ -26,6 +27,7 @@ const failedOnly = ref(false)
 const statuses = { pending: '待受理', in_progress: '处理中', resolved: '已结单' }
 const categories = { gift: '活动', returns: '售后', product: '商品' }
 const ruleStates = { active: '生效中', scheduled: '待生效', expired: '历史版本' }
+const changeLabels = { deleted: '删减', added: '新增', unchanged: '保留' }
 const channels = { web: '品牌商城', live: '直播间' }
 const products = { cream: '舒缓面霜', cleanser: '氨基酸洁面' }
 const checkNames = { kind: '处理分支', rule_id: '规则版本', date: '规则核对日期', text: '回复内容', excerpt: '引用原文', order_id: '订单号', status: '售后状态', first_kind: '第一轮处理', private_data: '订单隔离' }
@@ -97,6 +99,7 @@ async function reloadCatalog(day = catalog.value?.evaluation_date) {
   const path = day ? `/rules?${new URLSearchParams({ as_of: day })}` : '/rules'
   catalog.value = await request(path)
   catalogDate.value = catalog.value.evaluation_date
+  versionComparison.value = null
 }
 
 async function showTicket(ticket) {
@@ -178,6 +181,19 @@ async function openRuleVersion(id) {
   version.open = true
   version.querySelector('summary')?.focus()
   version.scrollIntoView({ block: 'nearest' })
+}
+
+function comparableVersions(rule) {
+  return catalog.value.versions.filter(other => other.id !== rule.id &&
+    other.topic === rule.topic && other.channel === rule.channel && other.product === rule.product)
+}
+
+async function compareVersions(rule, withId = rule.previous_id || rule.next_id) {
+  await perform(async () => {
+    versionComparison.value = { anchor: rule.id, withId, result: null }
+    const params = new URLSearchParams({ with_id: withId })
+    versionComparison.value.result = await request(`/rules/versions/${rule.id}/compare?${params}`)
+  })
 }
 
 async function compareDraft() {
@@ -358,7 +374,35 @@ function timeLabel(value) {
             <div v-if="rule.previous_id || rule.next_id" class="actions">
               <button v-if="rule.previous_id" @click="openRuleVersion(rule.previous_id)">查看上一版</button>
               <button v-if="rule.next_id" @click="openRuleVersion(rule.next_id)">查看下一版</button>
+              <button :disabled="busy" @click="compareVersions(rule)">比对版本</button>
             </div>
+            <section v-if="versionComparison?.anchor === rule.id" class="version-comparison evidence" aria-label="规则版本比对">
+              <label>比对对象<select :value="versionComparison.withId" :disabled="busy" @change="compareVersions(rule, $event.target.value)">
+                <option v-for="other in comparableVersions(rule)" :key="other.id" :value="other.id">
+                  {{ other.starts_at }} · {{ other.id }}
+                </option>
+              </select></label>
+              <template v-if="versionComparison.result">
+                <dl v-for="[label, version] in [['较早版本', versionComparison.result.previous], ['较晚版本', versionComparison.result.next]]"
+                  :key="version.id" class="checks">
+                  <dt>{{ label }} · {{ version.id }}</dt>
+                  <dd>{{ version.starts_at }} 生效 · {{ version.ends_at ? version.ends_at + ' 起失效' : '无预设失效日' }}</dd>
+                </dl>
+                <p v-if="versionComparison.result.gap" class="fail">
+                  规则空档 {{ versionComparison.result.gap.starts_at }} 至 {{ versionComparison.result.gap.ends_at }} 生效前。
+                </p>
+                <p v-if="versionComparison.result.intermediate_versions" class="hint">
+                  两版之间还有 {{ versionComparison.result.intermediate_versions }} 个版本。
+                </p>
+                <p v-if="versionComparison.result.body_changes.every(block => block.kind === 'unchanged')" class="hint">正文无变化。</p>
+                <ul v-else class="body-changes" aria-label="规则正文变化">
+                  <li v-for="(block, index) in versionComparison.result.body_changes" :key="index" :class="block.kind">
+                    <strong>{{ changeLabels[block.kind] }}</strong>
+                    <p v-for="(line, lineIndex) in block.lines" :key="lineIndex">{{ line || '（空行）' }}</p>
+                  </li>
+                </ul>
+              </template>
+            </section>
             <button v-if="rule.replaceable" class="block-button" :disabled="busy" @click="startDraft(rule)">新建版本草稿</button>
           </details>
         </section>
@@ -507,6 +551,13 @@ button:disabled { opacity: .55; cursor: default; }
 .hint, small, code { color: var(--muted); font-size: .82rem; overflow-wrap: anywhere; }
 .evidence, .score { padding: .65rem .8rem; background: var(--paper); border-left: .2rem solid var(--teal); overflow-wrap: anywhere; }
 .evidence p, .record p { white-space: pre-wrap; overflow-wrap: anywhere; margin-top: .3rem; }
+.version-comparison { margin-top: .6rem; }
+.version-comparison select { max-width: 100%; }
+.body-changes { margin-top: .6rem; }
+.body-changes li { padding: .4rem .6rem; margin-top: .25rem; border-radius: .3rem; }
+.body-changes .added { background: #e3efeb; }
+.body-changes .deleted { background: #f9e9e6; }
+.body-changes strong { font-size: .82rem; }
 .transcript { max-height: 23rem; overflow: auto; margin: .6rem 0; }
 .transcript li { border-bottom: 1px solid var(--line); padding: .4rem .1rem; overflow-wrap: anywhere; white-space: pre-wrap; }
 .transcript strong { color: var(--teal); font-size: .8rem; }
