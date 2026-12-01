@@ -21,6 +21,7 @@ const draftQuality = ref(null)
 const draftEvaluationDate = ref('')
 const boundaryReview = ref(null)
 const publicationNote = ref('')
+const rebaseNotice = ref('')
 const runs = ref([])
 const report = ref(null)
 const failedOnly = ref(false)
@@ -124,6 +125,7 @@ async function startDraft(rule) {
   await perform(async () => {
     const template = await request(`/rules/versions/${rule.id}/draft-template`)
     preview.value = null
+    rebaseNotice.value = ''
     resetDraftReview('')
     publicationNote.value = ''
     editor.value = { ...template, min_start: template.starts_at, ends_at: template.ends_at || '' }
@@ -146,9 +148,22 @@ async function saveDraft() {
 async function loadDraft(id) {
   await perform(async () => {
     preview.value = await request(`/rules/drafts/${id}`)
+    rebaseNotice.value = ''
     publicationNote.value = ''
     resetDraftReview(preview.value.draft.starts_at)
     editor.value = null
+  })
+}
+
+async function rebaseDraft() {
+  await perform(async () => {
+    const { draft, draft_sha256, rebase } = preview.value
+    preview.value = await request(`/rules/drafts/${draft.id}/rebase`, 'post', {
+      draft_sha256, target_rule_id: rebase.base_rule_id,
+    })
+    resetDraftReview(preview.value.draft.starts_at)
+    rebaseNotice.value = '已切换到最新版本，请核对生效日期并重新试跑。'
+    await reloadCatalog()
   })
 }
 
@@ -159,6 +174,7 @@ async function publishRule() {
       note: publicationNote.value.trim() || null,
       review_sha256: boundaryReview.value?.review_sha256 || null,
     })
+    rebaseNotice.value = ''
     resetDraftReview('')
     await reloadCatalog()
   })
@@ -439,6 +455,12 @@ function timeLabel(value) {
               </p>
             </div>
             <p v-else-if="preview.impact?.publishable === false" class="fail" role="status">{{ preview.impact.reason }}</p>
+            <div v-if="preview.rebase" class="evidence" aria-label="调整草稿基准">
+              <p>最新版本 <button @click="openRuleVersion(preview.rebase.base_rule_id)">{{ preview.rebase.base_rule_id }}</button></p>
+              <p>调整后 {{ preview.rebase.starts_at }} 生效<span v-if="preview.rebase.ends_at">，{{ preview.rebase.ends_at }} 起失效</span>。</p>
+              <button :disabled="busy" @click="rebaseDraft">以最新版本为基准</button>
+            </div>
+            <p v-if="rebaseNotice" class="hint" role="status">{{ rebaseNotice }}</p>
             <div v-if="!preview.published && preview.impact?.publishable" class="evidence">
               <label>试跑日期<input :value="draftEvaluationDate" type="date" :disabled="busy"
                 @input="selectDraftDate($event.target.value)" /></label>
