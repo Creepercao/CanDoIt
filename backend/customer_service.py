@@ -309,6 +309,10 @@ class SupportStore:
                     id TEXT PRIMARY KEY, base_rule_id TEXT NOT NULL, starts_at TEXT NOT NULL,
                     ends_at TEXT, body TEXT NOT NULL, published_id TEXT REFERENCES support_rule_versions(id)
                 );
+                CREATE TABLE IF NOT EXISTS support_rule_draft_sources (
+                    draft_id TEXT PRIMARY KEY REFERENCES support_rule_drafts(id),
+                    source_rule_id TEXT NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS support_rule_publications (
                     version_id TEXT PRIMARY KEY REFERENCES support_rule_versions(id),
                     staff_id TEXT NOT NULL REFERENCES support_staff(id),
@@ -572,6 +576,16 @@ class SupportStore:
             return "expired"
         return "active"
 
+    @staticmethod
+    def _rule_drafts(db, draft_id=None):
+        query = """
+            SELECT d.*, s.source_rule_id
+            FROM support_rule_drafts d LEFT JOIN support_rule_draft_sources s ON s.draft_id = d.id
+        """
+        if draft_id is None:
+            return db.execute(query + " ORDER BY d.rowid DESC")
+        return db.execute(query + " WHERE d.id = ?", (draft_id,))
+
     def rule_catalog(self, *, as_of=DEMO_DATE):
         day = as_of.isoformat()
         with self.connect() as db:
@@ -591,7 +605,7 @@ class SupportStore:
                     "versions": [{**self._rule_dict(rule), **lineage[rule[0]],
                                   "state": self._rule_state(rule, day),
                                   "publication": publications.get(rule[0])} for rule in reversed(rules)],
-                    "drafts": [dict(row) for row in db.execute("SELECT * FROM support_rule_drafts ORDER BY rowid DESC")]}
+                    "drafts": [dict(row) for row in self._rule_drafts(db)]}
 
     def compare_rule_versions(self, first_id, second_id):
         rules = self.rules()
@@ -650,18 +664,25 @@ class SupportStore:
             raise ValueError("生效日期须晚于上版开始日期且不早于演示日期，失效日期须晚于生效日期。")
         return base
 
-    def save_rule_draft(self, base_id, starts_at, ends_at, body, draft_id=None, *, reviewed_hash=None):
+    def save_rule_draft(self, base_id, starts_at, ends_at, body, draft_id=None, *, reviewed_hash=None, source_rule_id=None):
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             if draft_id:
-                previous = db.execute("SELECT * FROM support_rule_drafts WHERE id = ?", (draft_id,)).fetchone()
+                previous = self._rule_drafts(db, draft_id).fetchone()
                 if previous is None:
                     raise LookupError("找不到该规则草稿。")
                 if previous["published_id"] or previous["base_rule_id"] != base_id:
                     raise ValueError("该草稿已发布，或拟更新的规则版本不匹配。")
                 if self._draft_hash(previous) != reviewed_hash:
                     raise ValueError("草稿已被更新，请从草稿列表重新打开后编辑。")
-            self._validate_rule_change(self._rules(db), base_id, starts_at, ends_at)
+                if source_rule_id is not None and source_rule_id != previous["source_rule_id"]:
+                    raise ValueError("已保存草稿的正文来源不能修改。")
+            rules = self._rules(db)
+            base = self._validate_rule_change(rules, base_id, starts_at, ends_at)
+            if source_rule_id is not None:
+                source = next((rule for rule in rules if rule[0] == source_rule_id), None)
+                if source is None or self._rule_scope(source) != self._rule_scope(base):
+                    raise ValueError("正文来源须为同一适用范围的已发布版本。")
             if draft_id:
                 db.execute("UPDATE support_rule_drafts SET starts_at = ?, ends_at = ?, body = ? WHERE id = ?",
                            (starts_at, ends_at, body, draft_id))
@@ -669,12 +690,14 @@ class SupportStore:
                 draft_id = uuid4().hex
                 db.execute("INSERT INTO support_rule_drafts VALUES (?, ?, ?, ?, ?, NULL)",
                            (draft_id, base_id, starts_at, ends_at, body))
+                if source_rule_id is not None:
+                    db.execute("INSERT INTO support_rule_draft_sources VALUES (?, ?)", (draft_id, source_rule_id))
         return draft_id
 
     def preview_rule(self, draft_id):
         with self.connect() as db:
             db.execute("BEGIN")
-            draft = db.execute("SELECT * FROM support_rule_drafts WHERE id = ?", (draft_id,)).fetchone()
+            draft = self._rule_drafts(db, draft_id).fetchone()
             if draft is None:
                 raise LookupError("找不到该规则草稿。")
             rules = self._rules(db)
@@ -700,12 +723,14 @@ class SupportStore:
     @staticmethod
     def _draft_hash(draft):
         content = [draft[key] for key in ("id", "base_rule_id", "starts_at", "ends_at", "body")]
+        if draft["source_rule_id"] is not None:
+            content.append(draft["source_rule_id"])
         return hashlib.sha256(json.dumps(content, ensure_ascii=False).encode("utf-8")).hexdigest()
 
     def draft_quality_catalogs(self, draft_id):
         with self.connect() as db:
             db.execute("BEGIN")
-            draft = db.execute("SELECT * FROM support_rule_drafts WHERE id = ?", (draft_id,)).fetchone()
+            draft = self._rule_drafts(db, draft_id).fetchone()
             if draft is None:
                 raise LookupError("找不到该规则草稿。")
             if draft["published_id"]:
@@ -725,7 +750,7 @@ class SupportStore:
     def publish_rule(self, draft_id, reviewed_hash, *, staff_id, note=None, build_review=None):
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
-            draft = db.execute("SELECT * FROM support_rule_drafts WHERE id = ?", (draft_id,)).fetchone()
+            draft = self._rule_drafts(db, draft_id).fetchone()
             if draft is None:
                 raise LookupError("找不到该规则草稿。")
             if self._draft_hash(draft) != reviewed_hash:

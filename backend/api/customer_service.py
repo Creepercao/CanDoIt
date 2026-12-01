@@ -49,6 +49,7 @@ class StaffAction(BaseModel):
 
 class RuleDraft(BaseModel):
     base_rule_id: Annotated[str, StringConstraints(min_length=1, max_length=64)]
+    source_rule_id: Annotated[str, StringConstraints(min_length=1, max_length=64)] | None = None
     starts_at: date
     ends_at: date | None = None
     body: Text
@@ -235,7 +236,7 @@ def write_draft(request, store, draft_id=None, reviewed_hash=None):
     try:
         draft_id = store.save_rule_draft(request.base_rule_id, request.starts_at.isoformat(),
                                          request.ends_at.isoformat() if request.ends_at else None, request.body,
-                                         draft_id, reviewed_hash=reviewed_hash)
+                                         draft_id, reviewed_hash=reviewed_hash, source_rule_id=request.source_rule_id)
         return store.preview_rule(draft_id)
     except LookupError as exc:
         raise HTTPException(404, str(exc)) from exc

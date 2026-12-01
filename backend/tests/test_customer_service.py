@@ -412,11 +412,20 @@ def test_rule_template_reuses_body_on_latest_scope_without_rewriting_history(api
     assert "299" in result["body"]
     assert len(api.get(root, headers=operator).json()["drafts"]) == 1
 
-    payload = {key: result[key] for key in ("base_rule_id", "starts_at", "ends_at", "body")}
+    payload = {key: result[key] for key in ("base_rule_id", "source_rule_id", "starts_at", "ends_at", "body")}
+    assert api.post(root + "/drafts", headers=operator, json={**payload, "source_rule_id": "gift-live"}).status_code == 409
     reused = api.post(root + "/drafts", headers=operator, json=payload).json()
     assert reused["draft"]["base_rule_id"] == published["id"] and reused["impact"]["publishable"]
+    reused_path = f"{root}/drafts/{reused['draft']['id']}"
+    assert api.get(reused_path, headers=operator).json()["draft"]["source_rule_id"] == "gift-nov-old"
+    edit = {**payload, "body": payload["body"] + " 每单一份。", "draft_sha256": reused["draft_sha256"]}
+    assert api.patch(reused_path, headers=operator, json={**edit, "source_rule_id": "gift-nov-current"}).status_code == 409
+    edit.pop("source_rule_id")
+    edited = api.patch(reused_path, headers=operator, json=edit).json()
+    assert edited["draft"]["source_rule_id"] == "gift-nov-old"
+    assert edited["draft_sha256"] != reused["draft_sha256"]
     assert api.post(f"{root}/drafts/{reused['draft']['id']}/publish", headers=operator,
-                    json={"draft_sha256": reused["draft_sha256"]}).status_code == 200
+                    json={"draft_sha256": edited["draft_sha256"]}).status_code == 200
     assert ask(api, customer, "现在满多少送赠品？")["citation"]["rule_id"] == published["id"]
     assert ask(api, customer, "DEMO-1001 下单时有什么赠品规则？")["citation"]["rule_id"] == "gift-nov-old"
 
