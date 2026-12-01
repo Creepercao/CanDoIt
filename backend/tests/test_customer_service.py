@@ -301,6 +301,7 @@ def test_rule_draft_preview_publish_and_historical_preservation(api):
     assert lineage["gift-live"]["next_id"] is None
     stale = api.get(f"{root}/drafts/{scheduled['draft']['id']}", headers=operator).json()
     assert not stale["impact"]["publishable"]
+    assert stale["rebase"] == {"base_rule_id": new_rule_id, "starts_at": "2026-12-03", "ends_at": None}
     assert api.patch(path, headers=operator, json={**model, "draft_sha256": new["draft_sha256"]}).status_code == 409
     current = ask(api, customer, "现在满多少送赠品？")
     assert current["text"] == amended["body"]
@@ -311,6 +312,21 @@ def test_rule_draft_preview_publish_and_historical_preservation(api):
     assert report["catalog_sha256"] != before["catalog_sha256"]
     assert report["case_sha256"] == before["case_sha256"] and report["comparison_run_id"] is None
     assert report["passed"] == report["total"] and report["policy_recall_at_1"] == 1
+
+
+def test_stale_rule_draft_preview_moves_the_window_without_changing_duration(api):
+    operator = staff_session(api)
+    root = PREFIX + "/staff/rules/drafts"
+    model = {"base_rule_id": "gift-nov-current", "starts_at": "2026-11-24", "ends_at": "2026-11-26",
+             "body": "满赠规则草案。"}
+    waiting = api.post(root, headers=operator, json=model).json()
+    latest = api.post(root, headers=operator, json={**model, "starts_at": "2026-11-26", "ends_at": None}).json()
+    published = api.post(f"{root}/{latest['draft']['id']}/publish", headers=operator,
+                         json={"draft_sha256": latest["draft_sha256"]}).json()
+    stale = api.get(f"{root}/{waiting['draft']['id']}", headers=operator).json()
+    assert stale["draft"] == waiting["draft"] and stale["draft_sha256"] == waiting["draft_sha256"]
+    assert stale["rebase"] == {"base_rule_id": published["published"]["id"],
+                               "starts_at": "2026-11-27", "ends_at": "2026-11-29"}
 
 
 def test_rule_catalog_can_be_viewed_at_an_effective_date(api):

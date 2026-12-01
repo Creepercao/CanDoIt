@@ -645,23 +645,42 @@ class SupportStore:
         source = next((rule for rule in rules if rule[0] == source_id), None)
         if source is None:
             raise LookupError("找不到要沿用的规则版本。")
-        scope = self._rule_scope(source)
-        latest = max((rule for rule in rules if self._rule_scope(rule) == scope), key=lambda rule: rule[5])
-        latest_start = date.fromisoformat(latest[5])
-        if latest_start == date.max:
-            raise ValueError("最新版本已使用可选的最晚生效日期。")
-        start = max(DEMO_DATE, latest_start + timedelta(days=1)).isoformat()
+        latest = self._latest_rule_in_scope(rules, source)
+        start = self._next_rule_start(latest).isoformat()
         return {"base_rule_id": latest[0], "source_rule_id": source_id, "title": latest[2],
                 "starts_at": start, "ends_at": latest[6] if latest[6] and latest[6] > start else None,
                 "body": source[7]}
+
+    @classmethod
+    def _latest_rule_in_scope(cls, rules, base):
+        scope = cls._rule_scope(base)
+        return max((rule for rule in rules if cls._rule_scope(rule) == scope), key=lambda rule: rule[5])
+
+    @staticmethod
+    def _next_rule_start(latest):
+        latest_start = date.fromisoformat(latest[5])
+        if latest_start == date.max:
+            raise ValueError("最新版本已使用可选的最晚生效日期。")
+        return max(DEMO_DATE, latest_start + timedelta(days=1))
+
+    @classmethod
+    def _draft_rebase_plan(cls, draft, latest):
+        previous_start = date.fromisoformat(draft["starts_at"])
+        start = max(previous_start, cls._next_rule_start(latest))
+        end = None
+        if draft["ends_at"]:
+            duration = date.fromisoformat(draft["ends_at"]) - previous_start
+            if duration > date.max - start:
+                raise ValueError("顺延后的失效日期超出可选范围。")
+            end = (start + duration).isoformat()
+        return {"base_rule_id": latest[0], "starts_at": start.isoformat(), "ends_at": end}
 
     @classmethod
     def _validate_rule_change(cls, rules, base_id, starts_at, ends_at):
         base = next((rule for rule in rules if rule[0] == base_id), None)
         if base is None:
             raise LookupError("找不到要更新的规则版本。")
-        scope = cls._rule_scope(base)
-        if any(cls._rule_scope(rule) == scope and rule[5] > base[5] for rule in rules):
+        if cls._latest_rule_in_scope(rules, base)[0] != base[0]:
             raise ValueError("该规则已有更新版本，请基于最新版本建立草稿。")
         # Existing orders retain the effective rules of their purchase dates.
         if starts_at <= base[5] or starts_at < DEMO_DATE.isoformat() or (ends_at and ends_at <= starts_at):
@@ -707,11 +726,18 @@ class SupportStore:
             rules = self._rules(db)
             base = next(rule for rule in rules if rule[0] == draft["base_rule_id"])
             impact = None
+            rebase = None
             if not draft["published_id"]:
                 try:
                     self._validate_rule_change(rules, base[0], draft["starts_at"], draft["ends_at"])
                 except ValueError as exc:
                     impact = {"publishable": False, "reason": str(exc)}
+                    latest = self._latest_rule_in_scope(rules, base)
+                    if latest[0] != base[0]:
+                        try:
+                            rebase = self._draft_rebase_plan(draft, latest)
+                        except ValueError as problem:
+                            impact["reason"] = str(problem)
                 else:
                     previous, _ = self._replace_rule(base, draft["id"], draft["starts_at"], draft["ends_at"], draft["body"])
                     impact = {"publishable": True, "old_ends_at": previous[6], "new_starts_at": draft["starts_at"],
@@ -720,7 +746,7 @@ class SupportStore:
             version_id = draft["published_id"]
             publication = self._rule_publications(db, version_id).get(version_id) if version_id else None
             return {"draft": dict(draft), "draft_sha256": self._draft_hash(draft), "previous": self._rule_dict(base),
-                    "impact": impact,
+                    "impact": impact, "rebase": rebase,
                     "publication": publication,
                     "published": next((self._rule_dict(rule) for rule in rules if rule[0] == draft["published_id"]), None)}
 
