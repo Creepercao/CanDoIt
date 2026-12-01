@@ -747,6 +747,7 @@ class SupportStore:
             base = next(rule for rule in rules if rule[0] == draft["base_rule_id"])
             impact = None
             rebase = None
+            comparison_base = base
             if not draft["published_id"]:
                 try:
                     self._validate_rule_change(rules, base[0], draft["starts_at"], draft["ends_at"])
@@ -754,6 +755,7 @@ class SupportStore:
                     impact = {"publishable": False, "reason": str(exc)}
                     latest = self._latest_rule_in_scope(rules, base)
                     if latest[0] != base[0]:
+                        comparison_base = latest
                         try:
                             rebase = self._draft_rebase_plan(draft, latest)
                         except ValueError as problem:
@@ -767,6 +769,8 @@ class SupportStore:
             publication = self._rule_publications(db, version_id).get(version_id) if version_id else None
             return {"draft": dict(draft), "draft_sha256": self._draft_hash(draft), "previous": self._rule_dict(base),
                     "impact": impact, "rebase": rebase,
+                    "comparison_base_id": comparison_base[0],
+                    "body_changes": self._rule_body_changes(comparison_base[7], draft["body"]),
                     "publication": publication,
                     "published": next((self._rule_dict(rule) for rule in rules if rule[0] == draft["published_id"]), None)}
 

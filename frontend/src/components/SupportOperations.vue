@@ -1,5 +1,6 @@
 <script setup>
 import { computed, nextTick, onMounted, ref } from 'vue'
+import SupportRuleChanges from './SupportRuleChanges.vue'
 import { customerServiceRequest } from '../api/index.js'
 
 const staffKey = 'candoit-support-staff'
@@ -28,7 +29,6 @@ const failedOnly = ref(false)
 const statuses = { pending: '待受理', in_progress: '处理中', resolved: '已结单' }
 const categories = { gift: '活动', returns: '售后', product: '商品' }
 const ruleStates = { active: '生效中', scheduled: '待生效', expired: '历史版本' }
-const changeLabels = { deleted: '删减', added: '新增', unchanged: '保留' }
 const channels = { web: '品牌商城', live: '直播间' }
 const products = { cream: '舒缓面霜', cleanser: '氨基酸洁面' }
 const checkNames = { kind: '处理分支', rule_id: '规则版本', date: '规则核对日期', text: '回复内容', excerpt: '引用原文', order_id: '订单号', status: '售后状态', first_kind: '第一轮处理', private_data: '订单隔离' }
@@ -413,13 +413,7 @@ function timeLabel(value) {
                 <p v-if="versionComparison.result.intermediate_versions" class="hint">
                   两版之间还有 {{ versionComparison.result.intermediate_versions }} 个版本。
                 </p>
-                <p v-if="versionComparison.result.body_changes.every(block => block.kind === 'unchanged')" class="hint">正文无变化。</p>
-                <ul v-else class="body-changes" aria-label="规则正文变化">
-                  <li v-for="(block, index) in versionComparison.result.body_changes" :key="index" :class="block.kind">
-                    <strong>{{ changeLabels[block.kind] }}</strong>
-                    <p v-for="(line, lineIndex) in block.lines" :key="lineIndex">{{ line || '（空行）' }}</p>
-                  </li>
-                </ul>
+                <SupportRuleChanges :changes="versionComparison.result.body_changes" />
               </template>
             </section>
             <button v-if="rule.replaceable" class="block-button" :disabled="busy" @click="startDraft(rule)">新建版本草稿</button>
@@ -448,6 +442,10 @@ function timeLabel(value) {
             <div class="evidence"><strong>新版本</strong><p>{{ preview.draft.body }}</p>
               <small>{{ preview.draft.starts_at }} 生效<span v-if="preview.draft.ends_at">，{{ preview.draft.ends_at }} 起失效</span></small>
             </div>
+            <details class="record" aria-label="草稿正文差异">
+              <summary>与 {{ preview.comparison_base_id }} 的正文差异</summary>
+              <SupportRuleChanges :changes="preview.body_changes" />
+            </details>
             <div v-if="preview.impact?.publishable" class="evidence" aria-label="生效时间">
               <p>发布后，上一版在 {{ preview.impact.old_ends_at }} 起失效，新版在 {{ preview.impact.new_starts_at }} 生效。</p>
               <p v-if="preview.impact.gap" class="fail" role="status">
@@ -585,11 +583,6 @@ button:disabled { opacity: .55; cursor: default; }
 .evidence p, .record p { white-space: pre-wrap; overflow-wrap: anywhere; margin-top: .3rem; }
 .version-comparison { margin-top: .6rem; }
 .version-comparison select { max-width: 100%; }
-.body-changes { margin-top: .6rem; }
-.body-changes li { padding: .4rem .6rem; margin-top: .25rem; border-radius: .3rem; }
-.body-changes .added { background: #e3efeb; }
-.body-changes .deleted { background: #f9e9e6; }
-.body-changes strong { font-size: .82rem; }
 .transcript { max-height: 23rem; overflow: auto; margin: .6rem 0; }
 .transcript li { border-bottom: 1px solid var(--line); padding: .4rem .1rem; overflow-wrap: anywhere; white-space: pre-wrap; }
 .transcript strong { color: var(--teal); font-size: .8rem; }

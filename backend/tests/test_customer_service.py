@@ -320,13 +320,19 @@ def test_stale_rule_draft_preview_moves_the_window_without_changing_duration(api
     model = {"base_rule_id": "gift-nov-current", "starts_at": "2026-11-24", "ends_at": "2026-11-26",
              "body": "满赠规则草案。"}
     waiting = api.post(root, headers=operator, json=model).json()
-    latest = api.post(root, headers=operator, json={**model, "starts_at": "2026-11-26", "ends_at": None}).json()
+    latest = api.post(root, headers=operator, json={**model, "starts_at": "2026-11-26", "ends_at": None,
+                     "body": "其他客服发布后的正文。"}).json()
     published = api.post(f"{root}/{latest['draft']['id']}/publish", headers=operator,
                          json={"draft_sha256": latest["draft_sha256"]}).json()
     stale = api.get(f"{root}/{waiting['draft']['id']}", headers=operator).json()
     assert stale["draft"] == waiting["draft"] and stale["draft_sha256"] == waiting["draft_sha256"]
     assert stale["rebase"] == {"base_rule_id": published["published"]["id"],
                                "starts_at": "2026-11-27", "ends_at": "2026-11-29"}
+    assert stale["comparison_base_id"] == published["published"]["id"]
+    assert stale["body_changes"] == [
+        {"kind": "deleted", "lines": ["其他客服发布后的正文。"]},
+        {"kind": "added", "lines": ["满赠规则草案。"]},
+    ]
 
 
 def test_rebase_preserves_draft_source_and_requires_the_reviewed_latest_version(api):
