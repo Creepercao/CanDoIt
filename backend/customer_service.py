@@ -313,6 +313,7 @@ class SupportStore:
                     draft_id TEXT PRIMARY KEY REFERENCES support_rule_drafts(id),
                     source_rule_id TEXT NOT NULL
                 );
+                CREATE INDEX IF NOT EXISTS support_rule_drafts_published ON support_rule_drafts(published_id);
                 CREATE TABLE IF NOT EXISTS support_rule_publications (
                     version_id TEXT PRIMARY KEY REFERENCES support_rule_versions(id),
                     staff_id TEXT NOT NULL REFERENCES support_staff(id),
@@ -560,12 +561,15 @@ class SupportStore:
     def _rule_publications(db, version_id=None):
         query = """
             SELECT p.version_id, p.published_at, substr(p.staff_id, 1, 12) AS publisher,
-                   p.note, r.review_sha256
+                   p.note, r.review_sha256, s.source_rule_id
             FROM support_rule_publications p
             LEFT JOIN support_rule_reviews r ON r.version_id = p.version_id
+            LEFT JOIN support_rule_drafts d ON d.published_id = p.version_id
+            LEFT JOIN support_rule_draft_sources s ON s.draft_id = d.id
         """
         rows = db.execute(query + " WHERE p.version_id = ?", (version_id,)) if version_id else db.execute(query)
-        return {row["version_id"]: {field: row[field] for field in ("published_at", "publisher", "note", "review_sha256")}
+        fields = ("published_at", "publisher", "note", "review_sha256", "source_rule_id")
+        return {row["version_id"]: {field: row[field] for field in fields}
                 for row in rows}
 
     @staticmethod

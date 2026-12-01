@@ -424,8 +424,12 @@ def test_rule_template_reuses_body_on_latest_scope_without_rewriting_history(api
     edited = api.patch(reused_path, headers=operator, json=edit).json()
     assert edited["draft"]["source_rule_id"] == "gift-nov-old"
     assert edited["draft_sha256"] != reused["draft_sha256"]
-    assert api.post(f"{root}/drafts/{reused['draft']['id']}/publish", headers=operator,
-                    json={"draft_sha256": edited["draft_sha256"]}).status_code == 200
+    release = api.post(reused_path + "/publish", headers=operator, json={"draft_sha256": edited["draft_sha256"]})
+    assert release.status_code == 200
+    receipt = release.json()["publication"]
+    assert receipt["source_rule_id"] == "gift-nov-old" and receipt["note"] is None
+    versions = {rule["id"]: rule for rule in api.get(root, headers=operator).json()["versions"]}
+    assert versions[release.json()["published"]["id"]]["publication"] == receipt
     assert ask(api, customer, "现在满多少送赠品？")["citation"]["rule_id"] == published["id"]
     assert ask(api, customer, "DEMO-1001 下单时有什么赠品规则？")["citation"]["rule_id"] == "gift-nov-old"
 
@@ -448,6 +452,7 @@ def test_rule_publication_receipt_keeps_the_original_actor_and_note(api):
         "publisher": SupportStore.session_id(operator["X-Demo-Staff"])[:12],
         "note": "活动档期调整",
         "review_sha256": None,
+        "source_rule_id": None,
     }
     assert publication["published_at"].endswith("+00:00")
     retried = api.post(path + "/publish", headers=other, json={**data, "note": "重试说明"}).json()

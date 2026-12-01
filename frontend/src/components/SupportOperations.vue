@@ -125,17 +125,17 @@ async function startDraft(rule) {
     const template = await request(`/rules/versions/${rule.id}/draft-template`)
     preview.value = null
     resetDraftReview('')
-    const reused = template.source_rule_id !== template.base_rule_id
-    publicationNote.value = reused ? `沿用规则版本 ${template.source_rule_id} 的正文` : ''
+    publicationNote.value = ''
     editor.value = { ...template, min_start: template.starts_at, ends_at: template.ends_at || '' }
   })
 }
 
 async function saveDraft() {
   await perform(async () => {
-    const { id, base_rule_id, starts_at, ends_at, body, draft_sha256 } = editor.value
+    const { id, base_rule_id, source_rule_id, starts_at, ends_at, body, draft_sha256 } = editor.value
     preview.value = await request(id ? `/rules/drafts/${id}` : '/rules/drafts', id ? 'patch' : 'post', {
-      base_rule_id, starts_at, ends_at: ends_at || null, body, ...(id ? { draft_sha256 } : {}),
+      base_rule_id, starts_at, ends_at: ends_at || null, body,
+      ...(id ? { draft_sha256 } : { source_rule_id: source_rule_id !== base_rule_id ? source_rule_id : null }),
     })
     resetDraftReview(preview.value.draft.starts_at)
     editor.value = null
@@ -368,6 +368,9 @@ function timeLabel(value) {
             <div v-if="rule.publication" class="evidence">
               <p class="hint">{{ timeLabel(rule.publication.published_at) }} · 模拟客服 {{ rule.publication.publisher }}</p>
               <p v-if="rule.publication.note">{{ rule.publication.note }}</p>
+              <button v-if="rule.publication.source_rule_id" @click="openRuleVersion(rule.publication.source_rule_id)">
+                查看正文来源 {{ rule.publication.source_rule_id }}
+              </button>
               <button v-if="rule.publication.review_sha256" :disabled="busy"
                 @click="downloadPublishedReport(rule.id)">下载归档试跑报告</button>
             </div>
@@ -422,6 +425,9 @@ function timeLabel(value) {
           </form>
           <div v-else-if="preview" class="draft">
             <h3>{{ preview.previous.title }} · {{ preview.published ? '已发布' : '发布预览' }}</h3>
+            <div v-if="preview.draft.source_rule_id" class="hint">
+              正文来源 <button @click="openRuleVersion(preview.draft.source_rule_id)">{{ preview.draft.source_rule_id }}</button>
+            </div>
             <div class="evidence"><strong>上一版</strong><p>{{ preview.previous.body }}</p></div>
             <div class="evidence"><strong>新版本</strong><p>{{ preview.draft.body }}</p>
               <small>{{ preview.draft.starts_at }} 生效<span v-if="preview.draft.ends_at">，{{ preview.draft.ends_at }} 起失效</span></small>
