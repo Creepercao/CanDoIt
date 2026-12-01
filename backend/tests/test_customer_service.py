@@ -329,6 +329,40 @@ def test_stale_rule_draft_preview_moves_the_window_without_changing_duration(api
                                "starts_at": "2026-11-27", "ends_at": "2026-11-29"}
 
 
+def test_rebase_preserves_draft_source_and_requires_the_reviewed_latest_version(api):
+    operator = staff_session(api)
+    root = PREFIX + "/staff/rules/drafts"
+    model = {"base_rule_id": "gift-nov-current", "starts_at": "2026-11-24", "ends_at": "2026-11-26",
+             "body": "满赠规则草案。"}
+    waiting = api.post(root, headers=operator, json={**model, "source_rule_id": "gift-nov-old"}).json()
+    path = f"{root}/{waiting['draft']['id']}"
+    stale_review = api.get(path + "/quality/boundaries", headers=operator).json()["review_sha256"]
+
+    def publish_new(base, starts_at):
+        draft = api.post(root, headers=operator, json={**model, "base_rule_id": base,
+                         "starts_at": starts_at, "ends_at": None}).json()
+        return api.post(f"{root}/{draft['draft']['id']}/publish", headers=operator,
+                        json={"draft_sha256": draft["draft_sha256"]}).json()["published"]["id"]
+
+    first = publish_new("gift-nov-current", "2026-11-25")
+    latest = publish_new(first, "2026-11-26")
+    request = {"draft_sha256": waiting["draft_sha256"], "target_rule_id": first}
+    assert api.post(path + "/rebase", json=request).status_code == 401
+    assert api.post(path + "/rebase", headers=operator, json=request).status_code == 409
+    assert api.get(path, headers=operator).json()["draft"] == waiting["draft"]
+    rebased = api.post(path + "/rebase", headers=operator, json={**request, "target_rule_id": latest}).json()
+    assert rebased["draft"] == {**waiting["draft"], "base_rule_id": latest,
+                               "starts_at": "2026-11-27", "ends_at": "2026-11-29"}
+    assert rebased["impact"]["publishable"] and rebased["rebase"] is None
+    assert rebased["draft_sha256"] != waiting["draft_sha256"]
+    assert api.post(path + "/rebase", headers=operator, json={**request, "target_rule_id": latest}).status_code == 409
+    assert api.post(path + "/publish", headers=operator, json={
+        "draft_sha256": rebased["draft_sha256"], "review_sha256": stale_review,
+    }).status_code == 409
+    after = api.get(path, headers=operator).json()
+    assert after["published"] is None
+
+
 def test_rule_catalog_can_be_viewed_at_an_effective_date(api):
     operator = staff_session(api)
     root = PREFIX + "/staff/rules"

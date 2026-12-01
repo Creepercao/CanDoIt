@@ -717,6 +717,26 @@ class SupportStore:
                     db.execute("INSERT INTO support_rule_draft_sources VALUES (?, ?)", (draft_id, source_rule_id))
         return draft_id
 
+    def rebase_rule_draft(self, draft_id, reviewed_hash, target_id):
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            draft = self._rule_drafts(db, draft_id).fetchone()
+            if draft is None:
+                raise LookupError("找不到该规则草稿。")
+            if draft["published_id"]:
+                raise ValueError("已发布的草稿不能调整基准。")
+            if self._draft_hash(draft) != reviewed_hash:
+                raise ValueError("草稿已被更新，请重新打开后调整基准。")
+            rules = self._rules(db)
+            base = next(rule for rule in rules if rule[0] == draft["base_rule_id"])
+            latest = self._latest_rule_in_scope(rules, base)
+            if latest[0] != target_id or latest[0] == base[0]:
+                raise ValueError("规则基准已变化，请重新打开草稿核对。")
+            plan = self._draft_rebase_plan(draft, latest)
+            self._validate_rule_change(rules, target_id, plan["starts_at"], plan["ends_at"])
+            db.execute("UPDATE support_rule_drafts SET base_rule_id = ?, starts_at = ?, ends_at = ? WHERE id = ?",
+                       (target_id, plan["starts_at"], plan["ends_at"], draft_id))
+
     def preview_rule(self, draft_id):
         with self.connect() as db:
             db.execute("BEGIN")

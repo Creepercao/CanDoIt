@@ -65,6 +65,11 @@ class EditRuleDraft(RuleDraft):
     draft_sha256: DraftHash
 
 
+class RebaseRuleDraft(BaseModel):
+    draft_sha256: DraftHash
+    target_rule_id: Annotated[str, StringConstraints(min_length=1, max_length=64)]
+
+
 def get_store():
     return SupportStore(Path(__file__).resolve().parents[2] / "temp" / "customer-service.sqlite")
 
@@ -250,6 +255,17 @@ def preview_draft(draft_id: UUID, staff: Staff):
         return staff.store.preview_rule(draft_id.hex)
     except LookupError as exc:
         raise HTTPException(404, str(exc)) from exc
+
+
+@router.post("/staff/rules/drafts/{draft_id}/rebase")
+def rebase_draft(draft_id: UUID, request: RebaseRuleDraft, staff: Staff):
+    try:
+        staff.store.rebase_rule_draft(draft_id.hex, request.draft_sha256, request.target_rule_id)
+        return staff.store.preview_rule(draft_id.hex)
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
 
 
 @router.post("/staff/rules/drafts/{draft_id}/publish")
