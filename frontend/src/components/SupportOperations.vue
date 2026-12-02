@@ -15,6 +15,8 @@ const catalog = ref(null)
 const catalogDate = ref('')
 const ruleQuery = ref('')
 const ruleStatus = ref('')
+const draftFilter = ref('open')
+const draftQuery = ref('')
 const versionComparison = ref(null)
 const editor = ref(null)
 const preview = ref(null)
@@ -29,6 +31,7 @@ const failedOnly = ref(false)
 const statuses = { pending: '待受理', in_progress: '处理中', resolved: '已结单' }
 const categories = { gift: '活动', returns: '售后', product: '商品' }
 const ruleStates = { active: '生效中', scheduled: '待生效', expired: '历史版本' }
+const draftStates = { ready: '待发布', stale: '待更新基准', published: '已发布', archived: '已归档' }
 const channels = { web: '品牌商城', live: '直播间' }
 const products = { cream: '舒缓面霜', cleanser: '氨基酸洁面' }
 const checkNames = { kind: '处理分支', rule_id: '规则版本', date: '规则核对日期', text: '回复内容', excerpt: '引用原文', order_id: '订单号', status: '售后状态', first_kind: '第一轮处理', private_data: '订单隔离' }
@@ -39,6 +42,16 @@ const visibleRules = computed(() => {
   return catalog.value?.versions.filter(rule => {
     if (ruleStatus.value && rule.state !== ruleStatus.value) return false
     return !query || [rule.id, rule.title, rule.body].some(value => value.toLowerCase().includes(query))
+  }) || []
+})
+const titlesByRule = computed(() => new Map(catalog.value?.versions.map(rule => [rule.id, rule.title])))
+const visibleDrafts = computed(() => {
+  const query = draftQuery.value.trim().toLowerCase()
+  return catalog.value?.drafts.filter(item => {
+    if (draftFilter.value === 'open' && (item.state === 'archived' || item.state === 'published')) return false
+    if (draftFilter.value !== 'open' && draftFilter.value !== item.state) return false
+    return !query || [item.id, item.body, item.base_rule_id, item.source_rule_id, titlesByRule.value.get(item.base_rule_id)]
+      .some(value => value?.toLowerCase().includes(query))
   }) || []
 })
 
@@ -517,11 +530,22 @@ function timeLabel(value) {
             </section>
           </div>
           <p v-else class="hint">展开发布记录中的规则，可为最新版本建立草稿。</p>
-          <button v-for="item in catalog.drafts" :key="item.id" class="queue-row" :disabled="busy" @click="loadDraft(item.id)">
-            <span class="queue-meta">{{ catalog.versions.find(rule => rule.id === item.base_rule_id)?.title || item.base_rule_id }}
-              <span>{{ item.published_id ? '已发布' : '待发布' }}</span></span>
-            <small>{{ item.starts_at }} 生效</small>
-          </button>
+          <section aria-label="草稿列表">
+            <div class="actions">
+              <label>搜索草稿<input v-model="draftQuery" type="search" placeholder="标题、编号或正文" /></label>
+              <label>草稿状态<select v-model="draftFilter">
+                <option value="open">待处理</option>
+                <option v-for="(label, state) in draftStates" :key="state" :value="state">{{ label }}</option>
+              </select></label>
+            </div>
+            <button v-for="item in visibleDrafts" :key="item.id" class="queue-row" :disabled="busy"
+              :aria-pressed="preview?.draft.id === item.id && !editor" @click="loadDraft(item.id)">
+              <span class="queue-meta">{{ titlesByRule.get(item.base_rule_id) || item.base_rule_id }}
+                <span>{{ draftStates[item.state] }}</span></span>
+              <small>{{ item.starts_at }} 生效 · {{ item.body.slice(0, 64) }}{{ item.body.length > 64 ? '…' : '' }}</small>
+            </button>
+            <p v-if="!visibleDrafts.length" class="hint" role="status">没有符合条件的草稿。</p>
+          </section>
         </section>
       </div>
 
