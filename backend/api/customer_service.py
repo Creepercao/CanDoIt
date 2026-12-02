@@ -55,6 +55,10 @@ class RuleDraft(BaseModel):
     body: Text
 
 
+class CreateRuleDraft(RuleDraft):
+    request_id: UUID | None = None
+
+
 class PublishRule(BaseModel):
     draft_sha256: DraftHash
     note: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=300)] | None = None
@@ -233,8 +237,9 @@ def get_version_draft_template(version_id: Annotated[str, ApiPath(min_length=1, 
 
 
 @router.post("/staff/rules/drafts", status_code=201)
-def save_draft(request: RuleDraft, staff: Staff):
-    return write_draft(request, staff.store)
+def save_draft(request: CreateRuleDraft, staff: Staff):
+    creation_key = (staff.id, request.request_id.hex) if request.request_id else None
+    return write_draft(request, staff.store, creation_key=creation_key)
 
 
 @router.patch("/staff/rules/drafts/{draft_id}")
@@ -242,11 +247,12 @@ def edit_draft(draft_id: UUID, request: EditRuleDraft, staff: Staff):
     return write_draft(request, staff.store, draft_id.hex, request.draft_sha256)
 
 
-def write_draft(request, store, draft_id=None, reviewed_hash=None):
+def write_draft(request, store, draft_id=None, reviewed_hash=None, *, creation_key=None):
     try:
         draft_id = store.save_rule_draft(request.base_rule_id, request.starts_at.isoformat(),
                                          request.ends_at.isoformat() if request.ends_at else None, request.body,
-                                         draft_id, reviewed_hash=reviewed_hash, source_rule_id=request.source_rule_id)
+                                         draft_id, reviewed_hash=reviewed_hash, source_rule_id=request.source_rule_id,
+                                         creation_key=creation_key)
         return store.preview_rule(draft_id)
     except LookupError as exc:
         raise HTTPException(404, str(exc)) from exc

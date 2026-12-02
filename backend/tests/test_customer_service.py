@@ -410,6 +410,27 @@ def test_archiving_draft_is_reversible_and_invalidates_previous_reviews(api):
                      json={**restored_hash, "archived": True}).status_code == 409
 
 
+def test_creating_rule_draft_reuses_request_after_database_commit(api):
+    operator = staff_session(api)
+    root = PREFIX + "/staff/rules"
+    payload = {"base_rule_id": "gift-nov-current", "source_rule_id": "gift-nov-old", "starts_at": "2026-11-24",
+               "body": "拟恢复旧满赠规则。", "request_id": str(uuid4())}
+    first = api.post(root + "/drafts", headers=operator, json=payload)
+    assert first.status_code == 201
+    draft = first.json()
+    path = f"{root}/drafts/{draft['draft']['id']}"
+    assert api.post(root + "/drafts", headers=operator, json=payload).json() == draft
+    assert api.post(root + "/drafts", headers=operator, json={
+        **payload, "body": "用同一请求修改正文",
+    }).status_code == 409
+    assert [item["id"] for item in api.get(root, headers=operator).json()["drafts"]] == [draft["draft"]["id"]]
+    second = api.post(root + "/drafts", headers=staff_session(api), json=payload).json()
+    assert second["draft"]["id"] != draft["draft"]["id"]
+    assert api.post(path + "/publish", headers=operator, json={"draft_sha256": draft["draft_sha256"]}).status_code == 200
+    retried = api.post(root + "/drafts", headers=operator, json=payload).json()
+    assert retried["draft"]["id"] == draft["draft"]["id"] and retried["state"] == "published"
+
+
 def test_rule_catalog_can_be_viewed_at_an_effective_date(api):
     operator = staff_session(api)
     root = PREFIX + "/staff/rules"

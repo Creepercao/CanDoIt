@@ -317,6 +317,12 @@ class SupportStore:
                     draft_id TEXT PRIMARY KEY REFERENCES support_rule_drafts(id),
                     archived_at TEXT, revision INTEGER NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS support_rule_draft_requests (
+                    staff_id TEXT NOT NULL REFERENCES support_staff(id),
+                    request_id TEXT NOT NULL, payload_sha256 TEXT NOT NULL,
+                    draft_id TEXT NOT NULL REFERENCES support_rule_drafts(id),
+                    PRIMARY KEY (staff_id, request_id)
+                );
                 CREATE INDEX IF NOT EXISTS support_rule_drafts_published ON support_rule_drafts(published_id);
                 CREATE TABLE IF NOT EXISTS support_rule_publications (
                     version_id TEXT PRIMARY KEY REFERENCES support_rule_versions(id),
@@ -703,9 +709,21 @@ class SupportStore:
             raise ValueError("生效日期须晚于上版开始日期且不早于演示日期，失效日期须晚于生效日期。")
         return base
 
-    def save_rule_draft(self, base_id, starts_at, ends_at, body, draft_id=None, *, reviewed_hash=None, source_rule_id=None):
+    def save_rule_draft(self, base_id, starts_at, ends_at, body, draft_id=None, *,
+                        reviewed_hash=None, source_rule_id=None, creation_key=None):
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
+            if creation_key is not None:
+                payload = [base_id, starts_at, ends_at, body, source_rule_id]
+                payload_hash = hashlib.sha256(json.dumps(payload, ensure_ascii=False).encode("utf-8")).hexdigest()
+                existing = db.execute("""
+                    SELECT draft_id, payload_sha256 FROM support_rule_draft_requests
+                    WHERE staff_id = ? AND request_id = ?
+                """, creation_key).fetchone()
+                if existing:
+                    if existing["payload_sha256"] != payload_hash:
+                        raise ValueError("此保存请求已使用，请以新请求提交修改后的草稿。")
+                    return existing["draft_id"]
             if draft_id:
                 previous = self._rule_drafts(db, draft_id).fetchone()
                 if previous is None:
@@ -732,6 +750,9 @@ class SupportStore:
                            (draft_id, base_id, starts_at, ends_at, body))
                 if source_rule_id is not None:
                     db.execute("INSERT INTO support_rule_draft_sources VALUES (?, ?)", (draft_id, source_rule_id))
+                if creation_key is not None:
+                    db.execute("INSERT INTO support_rule_draft_requests VALUES (?, ?, ?, ?)",
+                               (*creation_key, payload_hash, draft_id))
         return draft_id
 
     @staticmethod
