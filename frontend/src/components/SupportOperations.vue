@@ -24,7 +24,7 @@ const draftQuality = ref(null)
 const draftEvaluationDate = ref('')
 const boundaryReview = ref(null)
 const publicationNote = ref('')
-const rebaseNotice = ref('')
+const draftNotice = ref('')
 const runs = ref([])
 const report = ref(null)
 const failedOnly = ref(false)
@@ -138,7 +138,7 @@ async function startDraft(rule) {
   await perform(async () => {
     const template = await request(`/rules/versions/${rule.id}/draft-template`)
     preview.value = null
-    rebaseNotice.value = ''
+    draftNotice.value = ''
     resetDraftReview('')
     publicationNote.value = ''
     editor.value = { ...template, min_start: template.starts_at, ends_at: template.ends_at || '' }
@@ -161,7 +161,7 @@ async function saveDraft() {
 async function loadDraft(id) {
   await perform(async () => {
     preview.value = await request(`/rules/drafts/${id}`)
-    rebaseNotice.value = ''
+    draftNotice.value = ''
     publicationNote.value = ''
     resetDraftReview(preview.value.draft.starts_at)
     editor.value = null
@@ -175,7 +175,18 @@ async function rebaseDraft() {
       draft_sha256, target_rule_id: rebase.base_rule_id,
     })
     resetDraftReview(preview.value.draft.starts_at)
-    rebaseNotice.value = '已切换到最新版本，请核对生效日期并重新试跑。'
+    draftNotice.value = '已切换到最新版本，请核对生效日期并重新试跑。'
+    await reloadCatalog()
+  })
+}
+
+async function setDraftArchived(archived) {
+  await perform(async () => {
+    const { draft, draft_sha256 } = preview.value
+    preview.value = await request(`/rules/drafts/${draft.id}/archive`, 'patch', { draft_sha256, archived })
+    resetDraftReview(preview.value.draft.starts_at)
+    draftFilter.value = archived ? 'archived' : 'open'
+    draftNotice.value = archived ? '草稿已归档。' : '草稿已恢复，请重新核对后试跑。'
     await reloadCatalog()
   })
 }
@@ -187,7 +198,7 @@ async function publishRule() {
       note: publicationNote.value.trim() || null,
       review_sha256: boundaryReview.value?.review_sha256 || null,
     })
-    rebaseNotice.value = ''
+    draftNotice.value = ''
     resetDraftReview('')
     await reloadCatalog()
   })
@@ -447,7 +458,7 @@ function timeLabel(value) {
               <button type="button" :disabled="busy" @click="editor = null">取消</button></div>
           </form>
           <div v-else-if="preview" class="draft">
-            <h3>{{ preview.previous.title }} · {{ preview.published ? '已发布' : '发布预览' }}</h3>
+            <h3>{{ preview.previous.title }} · {{ preview.state === 'ready' ? '发布预览' : draftStates[preview.state] }}</h3>
             <div v-if="preview.draft.source_rule_id" class="hint">
               正文来源 <button @click="openRuleVersion(preview.draft.source_rule_id)">{{ preview.draft.source_rule_id }}</button>
             </div>
@@ -471,7 +482,7 @@ function timeLabel(value) {
               <p>调整后 {{ preview.rebase.starts_at }} 生效<span v-if="preview.rebase.ends_at">，{{ preview.rebase.ends_at }} 起失效</span>。</p>
               <button :disabled="busy" @click="rebaseDraft">以最新版本为基准</button>
             </div>
-            <p v-if="rebaseNotice" class="hint" role="status">{{ rebaseNotice }}</p>
+            <p v-if="draftNotice" class="hint" role="status">{{ draftNotice }}</p>
             <div v-if="!preview.published && preview.impact?.publishable" class="evidence">
               <label>试跑日期<input :value="draftEvaluationDate" type="date" :disabled="busy"
                 @input="selectDraftDate($event.target.value)" /></label>
@@ -484,11 +495,16 @@ function timeLabel(value) {
             <label v-if="!preview.published && preview.impact?.publishable">
               发布说明（选填）<textarea v-model="publicationNote" rows="2" maxlength="300" :disabled="busy" />
             </label>
-            <div v-if="!preview.published" class="actions">
+            <div v-if="preview.state === 'archived'" class="actions">
+              <button :disabled="busy" @click="setDraftArchived(false)">恢复草稿</button>
+              <small>{{ timeLabel(preview.draft.archived_at) }} 归档</small>
+            </div>
+            <div v-else-if="!preview.published" class="actions">
               <button :disabled="busy || preview.impact?.publishable === false" @click="editPreview">继续编辑</button>
               <button :disabled="busy || !preview.impact?.publishable || !draftEvaluationDate" @click="compareDraft">离线试跑草稿</button>
               <button :disabled="busy || !preview.impact?.publishable" @click="compareBoundaries">试跑全部关键日期</button>
               <button class="primary" :disabled="busy || preview.impact?.publishable === false" @click="publishRule">发布规则版本</button>
+              <button :disabled="busy" @click="setDraftArchived(true)">归档草稿</button>
             </div>
             <div v-else class="actions">
               <p class="hint" role="status">新版本已发布。<span v-if="preview.publication?.review_sha256">试跑结果已归档。</span></p>
