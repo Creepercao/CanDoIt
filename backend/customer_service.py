@@ -313,6 +313,10 @@ class SupportStore:
                     draft_id TEXT PRIMARY KEY REFERENCES support_rule_drafts(id),
                     source_rule_id TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS support_rule_draft_lifecycle (
+                    draft_id TEXT PRIMARY KEY REFERENCES support_rule_drafts(id),
+                    archived_at TEXT, revision INTEGER NOT NULL
+                );
                 CREATE INDEX IF NOT EXISTS support_rule_drafts_published ON support_rule_drafts(published_id);
                 CREATE TABLE IF NOT EXISTS support_rule_publications (
                     version_id TEXT PRIMARY KEY REFERENCES support_rule_versions(id),
@@ -583,8 +587,10 @@ class SupportStore:
     @staticmethod
     def _rule_drafts(db, draft_id=None):
         query = """
-            SELECT d.*, s.source_rule_id
-            FROM support_rule_drafts d LEFT JOIN support_rule_draft_sources s ON s.draft_id = d.id
+            SELECT d.*, s.source_rule_id, lifecycle.archived_at, lifecycle.revision AS lifecycle_revision
+            FROM support_rule_drafts d
+            LEFT JOIN support_rule_draft_sources s ON s.draft_id = d.id
+            LEFT JOIN support_rule_draft_lifecycle lifecycle ON lifecycle.draft_id = d.id
         """
         if draft_id is None:
             return db.execute(query + " ORDER BY d.rowid DESC")
@@ -594,6 +600,8 @@ class SupportStore:
     def _draft_state(draft, latest_id):
         if draft["published_id"]:
             return "published"
+        if draft["archived_at"]:
+            return "archived"
         return "ready" if draft["base_rule_id"] == latest_id else "stale"
 
     def rule_catalog(self, *, as_of=DEMO_DATE):
@@ -702,6 +710,7 @@ class SupportStore:
                 previous = self._rule_drafts(db, draft_id).fetchone()
                 if previous is None:
                     raise LookupError("找不到该规则草稿。")
+                self._require_unarchived(previous)
                 if previous["published_id"] or previous["base_rule_id"] != base_id:
                     raise ValueError("该草稿已发布，或拟更新的规则版本不匹配。")
                 if self._draft_hash(previous) != reviewed_hash:
@@ -725,12 +734,36 @@ class SupportStore:
                     db.execute("INSERT INTO support_rule_draft_sources VALUES (?, ?)", (draft_id, source_rule_id))
         return draft_id
 
+    @staticmethod
+    def _require_unarchived(draft):
+        if draft["archived_at"]:
+            raise ValueError("草稿已归档，请恢复后再操作。")
+
+    def set_rule_draft_archived(self, draft_id, reviewed_hash, archived):
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            draft = self._rule_drafts(db, draft_id).fetchone()
+            if draft is None:
+                raise LookupError("找不到该规则草稿。")
+            if draft["published_id"]:
+                raise ValueError("已发布的草稿不能变更归档状态。")
+            if self._draft_hash(draft) != reviewed_hash:
+                raise ValueError("草稿已被更新，请重新打开后操作。")
+            if bool(draft["archived_at"]) == archived:
+                return
+            timestamp = datetime.now(timezone.utc).isoformat() if archived else None
+            db.execute("""
+                INSERT INTO support_rule_draft_lifecycle (draft_id, archived_at, revision) VALUES (?, ?, 1)
+                ON CONFLICT(draft_id) DO UPDATE SET archived_at = excluded.archived_at, revision = revision + 1
+            """, (draft_id, timestamp))
+
     def rebase_rule_draft(self, draft_id, reviewed_hash, target_id):
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             draft = self._rule_drafts(db, draft_id).fetchone()
             if draft is None:
                 raise LookupError("找不到该规则草稿。")
+            self._require_unarchived(draft)
             if draft["published_id"]:
                 raise ValueError("已发布的草稿不能调整基准。")
             if self._draft_hash(draft) != reviewed_hash:
@@ -757,7 +790,7 @@ class SupportStore:
             impact = None
             rebase = None
             comparison_base = base
-            if not draft["published_id"]:
+            if not draft["published_id"] and not draft["archived_at"]:
                 try:
                     self._validate_rule_change(rules, base[0], draft["starts_at"], draft["ends_at"])
                 except ValueError as exc:
@@ -787,6 +820,8 @@ class SupportStore:
         content = [draft[key] for key in ("id", "base_rule_id", "starts_at", "ends_at", "body")]
         if draft["source_rule_id"] is not None:
             content.append(draft["source_rule_id"])
+        if draft["lifecycle_revision"] is not None:
+            content.append(draft["lifecycle_revision"])
         return hashlib.sha256(json.dumps(content, ensure_ascii=False).encode("utf-8")).hexdigest()
 
     def draft_quality_catalogs(self, draft_id):
@@ -795,6 +830,7 @@ class SupportStore:
             draft = self._rule_drafts(db, draft_id).fetchone()
             if draft is None:
                 raise LookupError("找不到该规则草稿。")
+            self._require_unarchived(draft)
             if draft["published_id"]:
                 raise ValueError("该草稿已发布，无法试算发布前影响。")
             return self._draft_quality_snapshot(self._rules(db), draft)
@@ -815,6 +851,7 @@ class SupportStore:
             draft = self._rule_drafts(db, draft_id).fetchone()
             if draft is None:
                 raise LookupError("找不到该规则草稿。")
+            self._require_unarchived(draft)
             if self._draft_hash(draft) != reviewed_hash:
                 raise ValueError("草稿有更新，请重新预览后发布。")
             if draft["published_id"]:

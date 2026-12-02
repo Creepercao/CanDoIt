@@ -375,6 +375,41 @@ def test_rebase_preserves_draft_source_and_requires_the_reviewed_latest_version(
     assert after["published"] is None
 
 
+def test_archiving_draft_is_reversible_and_invalidates_previous_reviews(api):
+    operator = staff_session(api)
+    root = PREFIX + "/staff/rules"
+    body = {"base_rule_id": "gift-nov-current", "source_rule_id": "gift-nov-old",
+            "starts_at": "2026-11-24", "body": "拟恢复旧满赠规则。"}
+    before = api.post(root + "/drafts", headers=operator, json=body).json()
+    path = f"{root}/drafts/{before['draft']['id']}"
+    review = api.get(path + "/quality/boundaries", headers=operator).json()
+    archive_request = {"draft_sha256": before["draft_sha256"], "archived": True}
+    assert api.patch(path + "/archive", json=archive_request).status_code == 401
+    archived = api.patch(path + "/archive", headers=operator, json=archive_request).json()
+    assert archived["state"] == "archived" and archived["impact"] is None and archived["rebase"] is None
+    assert archived["draft"]["archived_at"]
+    assert api.get(root, headers=operator).json()["drafts"][0]["state"] == "archived"
+    assert api.get(path + "/quality", headers=operator).status_code == 409
+    archived_hash = {"draft_sha256": archived["draft_sha256"]}
+    assert api.patch(path, headers=operator, json={**body, **archived_hash}).status_code == 409
+    assert api.post(path + "/rebase", headers=operator,
+                    json={**archived_hash, "target_rule_id": body["base_rule_id"]}).status_code == 409
+    assert api.post(path + "/publish", headers=operator, json=archived_hash).status_code == 409
+    assert api.patch(path + "/archive", headers=operator,
+                     json={**archive_request, "archived": False}).status_code == 409
+
+    restored = api.patch(path + "/archive", headers=operator, json={**archived_hash, "archived": False}).json()
+    assert restored["state"] == "ready" and restored["draft"]["archived_at"] is None
+    assert restored["draft"]["body"] == body["body"] and restored["draft"]["source_rule_id"] == "gift-nov-old"
+    assert restored["draft_sha256"] != before["draft_sha256"]
+    restored_hash = {"draft_sha256": restored["draft_sha256"]}
+    assert api.post(path + "/publish", headers=operator,
+                    json={**restored_hash, "review_sha256": review["review_sha256"]}).status_code == 409
+    assert api.post(path + "/publish", headers=operator, json=restored_hash).status_code == 200
+    assert api.patch(path + "/archive", headers=operator,
+                     json={**restored_hash, "archived": True}).status_code == 409
+
+
 def test_rule_catalog_can_be_viewed_at_an_effective_date(api):
     operator = staff_session(api)
     root = PREFIX + "/staff/rules"
