@@ -5,6 +5,13 @@ const api = axios.create({
   timeout: 300000,
 })
 
+export function createSupportRequestId() {
+  const bytes = crypto.getRandomValues(new Uint8Array(16))
+  bytes[6] = (bytes[6] & 15) | 64
+  bytes[8] = (bytes[8] & 63) | 128
+  return Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('')
+}
+
 export async function customerServiceRequest(path, { method = 'get', token, staff, data } = {}) {
   const response = await api.request({
     url: `/customer-service${path}`,

@@ -1,7 +1,7 @@
 <script setup>
 import { computed, nextTick, onMounted, ref } from 'vue'
 import SupportRuleChanges from './SupportRuleChanges.vue'
-import { customerServiceRequest } from '../api/index.js'
+import { createSupportRequestId, customerServiceRequest } from '../api/index.js'
 
 const staffKey = 'candoit-support-staff'
 const staff = ref(sessionStorage.getItem(staffKey) || '')
@@ -147,11 +147,19 @@ async function startDraft(rule) {
 
 async function saveDraft() {
   await perform(async () => {
-    const { id, base_rule_id, source_rule_id, starts_at, ends_at, body, draft_sha256 } = editor.value
-    preview.value = await request(id ? `/rules/drafts/${id}` : '/rules/drafts', id ? 'patch' : 'post', {
-      base_rule_id, starts_at, ends_at: ends_at || null, body,
-      ...(id ? { draft_sha256 } : { source_rule_id: source_rule_id !== base_rule_id ? source_rule_id : null }),
-    })
+    const draft = editor.value
+    const { id, base_rule_id, source_rule_id, starts_at, ends_at, body, draft_sha256 } = draft
+    const payload = { base_rule_id, starts_at, ends_at: ends_at || null, body: body.trim() }
+    if (id) {
+      preview.value = await request(`/rules/drafts/${id}`, 'patch', { ...payload, draft_sha256 })
+    } else {
+      payload.source_rule_id = source_rule_id !== base_rule_id ? source_rule_id : null
+      const submitted = JSON.stringify(payload)
+      if (draft.submission?.payload !== submitted) {
+        draft.submission = { payload: submitted, id: createSupportRequestId() }
+      }
+      preview.value = await request('/rules/drafts', 'post', { ...payload, request_id: draft.submission.id })
+    }
     resetDraftReview(preview.value.draft.starts_at)
     editor.value = null
     await reloadCatalog()
@@ -451,9 +459,9 @@ function timeLabel(value) {
             <p v-if="editor.source_rule_id && editor.source_rule_id !== editor.base_rule_id" class="hint">
               沿用 {{ editor.source_rule_id }} 的正文，基于最新版本 {{ editor.base_rule_id }} 起草。
             </p>
-            <label>生效日期<input v-model="editor.starts_at" type="date" :min="editor.min_start || catalog.demo_date" required /></label>
-            <label>失效日期（选填）<input v-model="editor.ends_at" type="date" /></label>
-            <label>规则正文<textarea v-model="editor.body" rows="5" maxlength="1000" required /></label>
+            <label>生效日期<input v-model="editor.starts_at" type="date" :min="editor.min_start || catalog.demo_date" :disabled="busy" required /></label>
+            <label>失效日期（选填）<input v-model="editor.ends_at" type="date" :disabled="busy" /></label>
+            <label>规则正文<textarea v-model="editor.body" rows="5" maxlength="1000" :disabled="busy" required /></label>
             <div class="actions"><button class="primary" :disabled="busy || !editor.body.trim()">保存并预览</button>
               <button type="button" :disabled="busy" @click="editor = null">取消</button></div>
           </form>
@@ -508,7 +516,7 @@ function timeLabel(value) {
             </div>
             <div v-else class="actions">
               <p class="hint" role="status">新版本已发布。<span v-if="preview.publication?.review_sha256">试跑结果已归档。</span></p>
-              <button @click="openRuleVersion(preview.published.id)">查看发布记录</button>
+              <button :disabled="busy" @click="openRuleVersion(preview.published.id)">查看发布记录</button>
             </div>
             <section v-if="boundaryReview" class="evidence" aria-label="关键日期试跑">
               <p role="status">已试跑 {{ boundaryReview.checks.length }} 个关键日期</p>

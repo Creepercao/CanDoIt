@@ -1,6 +1,6 @@
 <script setup>
 import { computed, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, ref } from 'vue'
-import { customerServiceRequest } from '../api/index.js'
+import { createSupportRequestId, customerServiceRequest } from '../api/index.js'
 import SupportOperations from './SupportOperations.vue'
 
 const storageKey = 'candoit-support-demo-session'
@@ -99,11 +99,7 @@ async function ask(message) {
 }
 
 async function prepareTicket(message = '', orderId = '', messageId = null) {
-  const bytes = crypto.getRandomValues(new Uint8Array(16))
-  bytes[6] = (bytes[6] & 15) | 64
-  bytes[8] = (bytes[8] & 63) | 128
-  const hex = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('')
-  ticketDraft.value = { request_id: hex, order_id: orderId || '', summary: message, message_id: messageId }
+  ticketDraft.value = { request_id: createSupportRequestId(), order_id: orderId || '', summary: message, message_id: messageId }
   await nextTick()
   summaryField.value?.focus()
 }
