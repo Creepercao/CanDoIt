@@ -278,6 +278,7 @@ def test_rule_draft_preview_publish_and_historical_preservation(api):
     assert api.post(root + "/drafts", headers=customer, json=model).status_code == 401
     assert api.post(root + "/drafts", headers=operator, json={**model, "starts_at": "2026-11-22"}).status_code == 409
     preview = api.post(root + "/drafts", headers=operator, json=model).json()
+    assert preview["state"] == "ready"
     assert "399" in preview["previous"]["body"]
     assert preview["impact"] == {"publishable": True, "old_ends_at": "2026-11-23", "new_starts_at": "2026-11-23", "gap": None}
     scheduled = api.post(root + "/drafts", headers=operator, json={
@@ -301,6 +302,11 @@ def test_rule_draft_preview_publish_and_historical_preservation(api):
     assert lineage["gift-live"]["next_id"] is None
     stale = api.get(f"{root}/drafts/{scheduled['draft']['id']}", headers=operator).json()
     assert not stale["impact"]["publishable"]
+    assert published["state"] == "published" and stale["state"] == "stale"
+    listing = api.get(root, headers=operator, params={"as_of": "2026-11-01"}).json()["drafts"]
+    assert {row["id"]: row["state"] for row in listing} == {
+        preview["draft"]["id"]: "published", scheduled["draft"]["id"]: "stale",
+    }
     assert stale["rebase"] == {"base_rule_id": new_rule_id, "starts_at": "2026-12-03", "ends_at": None}
     assert api.patch(path, headers=operator, json={**model, "draft_sha256": new["draft_sha256"]}).status_code == 409
     current = ask(api, customer, "现在满多少送赠品？")

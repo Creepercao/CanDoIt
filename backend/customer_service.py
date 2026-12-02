@@ -590,6 +590,12 @@ class SupportStore:
             return db.execute(query + " ORDER BY d.rowid DESC")
         return db.execute(query + " WHERE d.id = ?", (draft_id,))
 
+    @staticmethod
+    def _draft_state(draft, latest_id):
+        if draft["published_id"]:
+            return "published"
+        return "ready" if draft["base_rule_id"] == latest_id else "stale"
+
     def rule_catalog(self, *, as_of=DEMO_DATE):
         day = as_of.isoformat()
         with self.connect() as db:
@@ -603,13 +609,15 @@ class SupportStore:
                 for i, rule_id in enumerate(versions):
                     lineage[rule_id] = {"previous_id": versions[i - 1] if i else None,
                                         "next_id": versions[i + 1] if i + 1 < len(versions) else None,
-                                        "replaceable": i == len(versions) - 1}
+                                        "replaceable": i == len(versions) - 1,
+                                        "latest_id": versions[-1]}
             publications = self._rule_publications(db)
             return {"demo_date": DEMO_DATE.isoformat(), "evaluation_date": day,
                     "versions": [{**self._rule_dict(rule), **lineage[rule[0]],
                                   "state": self._rule_state(rule, day),
                                   "publication": publications.get(rule[0])} for rule in reversed(rules)],
-                    "drafts": [dict(row) for row in self._rule_drafts(db)]}
+                    "drafts": [{**dict(row), "state": self._draft_state(row, lineage[row["base_rule_id"]]["latest_id"])}
+                               for row in self._rule_drafts(db)]}
 
     def compare_rule_versions(self, first_id, second_id):
         rules = self.rules()
@@ -745,6 +753,7 @@ class SupportStore:
                 raise LookupError("找不到该规则草稿。")
             rules = self._rules(db)
             base = next(rule for rule in rules if rule[0] == draft["base_rule_id"])
+            latest = self._latest_rule_in_scope(rules, base)
             impact = None
             rebase = None
             comparison_base = base
@@ -753,7 +762,6 @@ class SupportStore:
                     self._validate_rule_change(rules, base[0], draft["starts_at"], draft["ends_at"])
                 except ValueError as exc:
                     impact = {"publishable": False, "reason": str(exc)}
-                    latest = self._latest_rule_in_scope(rules, base)
                     if latest[0] != base[0]:
                         comparison_base = latest
                         try:
@@ -768,7 +776,7 @@ class SupportStore:
             version_id = draft["published_id"]
             publication = self._rule_publications(db, version_id).get(version_id) if version_id else None
             return {"draft": dict(draft), "draft_sha256": self._draft_hash(draft), "previous": self._rule_dict(base),
-                    "impact": impact, "rebase": rebase,
+                    "impact": impact, "rebase": rebase, "state": self._draft_state(draft, latest[0]),
                     "comparison_base_id": comparison_base[0],
                     "body_changes": self._rule_body_changes(comparison_base[7], draft["body"]),
                     "publication": publication,
