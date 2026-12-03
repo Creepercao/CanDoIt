@@ -1,8 +1,11 @@
 <script setup>
 import { ref } from 'vue'
+import SupportRuleChanges from './SupportRuleChanges.vue'
 
 const props = defineProps({
   draftId: { type: String, required: true },
+  draftHash: { type: String, required: true },
+  publishedId: { type: String, default: null },
   request: { type: Function, required: true },
   perform: { type: Function, required: true },
   formatTime: { type: Function, required: true },
@@ -17,7 +20,16 @@ const actions = {
   restored: '恢复草稿',
   published: '发布规则',
 }
+const fieldLabels = {
+  base_rule_id: '基准版本',
+  starts_at: '生效日期',
+  ends_at: '失效日期',
+  archived_at: '归档时间',
+  published_id: '发布版本',
+}
 const history = ref(null)
+const comparison = ref(null)
+const changedElsewhere = ref(false)
 
 async function loadHistory(before = null) {
   await props.perform(async () => {
@@ -25,13 +37,33 @@ async function loadHistory(before = null) {
     const page = await props.request(`/rules/drafts/${props.draftId}/history${suffix}`)
     const entries = before === null ? page.entries : [...history.value.entries, ...page.entries]
     history.value = { ...page, entries }
+    if (before === null) comparison.value = null
   })
+}
+
+async function compareEntry(id) {
+  await props.perform(async () => {
+    comparison.value = null
+    changedElsewhere.value = false
+    const result = await props.request(`/rules/drafts/${props.draftId}/history/${id}/compare`)
+    if (result.draft_sha256 !== props.draftHash || result.published_id !== props.publishedId) {
+      changedElsewhere.value = true
+      return
+    }
+    comparison.value = result
+  })
+}
+
+function formatField(field, value) {
+  if (value === null) return '无'
+  return field === 'archived_at' ? props.formatTime(value) : value
 }
 </script>
 
 <template>
   <section class="draft-history" aria-label="草稿操作历史">
     <button :disabled="busy" @click="loadHistory()">{{ history ? '刷新操作记录' : '查看操作记录' }}</button>
+    <p v-if="changedElsewhere" class="meta" role="status">草稿已更新，请从草稿列表重新打开后比对。</p>
     <template v-if="history">
       <p v-if="!history.entries.length" class="meta" role="status">暂无操作记录。</p>
       <ol v-else>
@@ -41,6 +73,16 @@ async function loadHistory(before = null) {
             <p class="meta">基准版本 {{ entry.snapshot.base_rule_id }} · {{ entry.snapshot.starts_at }} 生效<span v-if="entry.snapshot.ends_at">，{{ entry.snapshot.ends_at }} 起失效</span></p>
             <p v-if="entry.snapshot.source_rule_id" class="meta">正文来源 {{ entry.snapshot.source_rule_id }}</p>
             <p class="snapshot-body">{{ entry.snapshot.body }}</p>
+            <button :disabled="busy" @click="compareEntry(entry.id)">与当前草稿比对</button>
+            <section v-if="comparison?.entry.id === entry.id" class="differences" aria-label="历史草稿差异">
+              <dl v-if="comparison.field_changes.length" class="meta">
+                <template v-for="item in comparison.field_changes" :key="item.field">
+                  <dt>{{ fieldLabels[item.field] }}</dt>
+                  <dd>原值 {{ formatField(item.field, item.previous) }} · 当前 {{ formatField(item.field, item.current) }}</dd>
+                </template>
+              </dl>
+              <SupportRuleChanges :changes="comparison.body_changes" />
+            </section>
           </details>
         </li>
       </ol>
@@ -58,6 +100,9 @@ summary { cursor: pointer; }
 small { margin-left: .35rem; }
 p { margin: .25rem 0; }
 .snapshot-body { white-space: pre-wrap; overflow-wrap: anywhere; }
+.differences { margin-top: .4rem; padding: .5rem; background: var(--paper); }
+dt { font-weight: 650; }
+dd { margin: 0 0 .25rem; }
 button { border: 1px solid var(--line); border-radius: .35rem; color: var(--teal); padding: .42rem .6rem; }
 button:hover { background: var(--paper); }
 button:disabled { opacity: .55; cursor: default; }

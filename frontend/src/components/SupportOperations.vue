@@ -520,7 +520,8 @@ function timeLabel(value) {
               <button :disabled="busy" @click="openRuleVersion(preview.published.id)">查看发布记录</button>
             </div>
             <SupportDraftHistory :key="JSON.stringify([preview.draft.id, preview.draft_sha256, preview.state])"
-              :draft-id="preview.draft.id" :request="request" :perform="perform" :format-time="timeLabel" :busy="busy" />
+              :draft-id="preview.draft.id" :draft-hash="preview.draft_sha256" :published-id="preview.draft.published_id"
+              :request="request" :perform="perform" :format-time="timeLabel" :busy="busy" />
             <section v-if="boundaryReview" class="evidence" aria-label="关键日期试跑">
               <p role="status">已试跑 {{ boundaryReview.checks.length }} 个关键日期</p>
               <p class="hint">发布时会核验并归档这次试跑结果。</p>

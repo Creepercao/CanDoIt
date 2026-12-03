@@ -766,6 +766,7 @@ class SupportStore:
                 for key in fields if before[key] != draft[key]
             ]
             return {"entry": entry, "draft_sha256": self._draft_hash(draft), "field_changes": differences,
+                    "published_id": draft["published_id"],
                     "body_changes": self._rule_body_changes(before["body"], draft["body"])}
 
     def save_rule_draft(self, base_id, starts_at, ends_at, body, draft_id=None, *,
