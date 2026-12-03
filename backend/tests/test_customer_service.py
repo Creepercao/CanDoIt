@@ -1,3 +1,4 @@
+import json
 from uuid import uuid4
 
 import pytest
@@ -408,6 +409,31 @@ def test_archiving_draft_is_reversible_and_invalidates_previous_reviews(api):
     assert api.post(path + "/publish", headers=operator, json=restored_hash).status_code == 200
     assert api.patch(path + "/archive", headers=operator,
                      json={**restored_hash, "archived": True}).status_code == 409
+
+
+def test_draft_history_preserves_saved_content_without_duplicate_entries(api, tmp_path):
+    author, editor = staff_session(api), staff_session(api)
+    root = PREFIX + "/staff/rules/drafts"
+    model = {"base_rule_id": "gift-nov-current", "source_rule_id": "gift-nov-old",
+             "starts_at": "2026-11-24", "body": "旧版措辞。", "request_id": str(uuid4())}
+    initial = api.post(root, headers=author, json=model).json()
+    draft_id = initial["draft"]["id"]
+    path = f"{root}/{draft_id}"
+    assert api.post(root, headers=author, json=model).json() == initial
+    edit = {**model, "body": "修订后的措辞。", "draft_sha256": initial["draft_sha256"]}
+    edited = api.patch(path, headers=editor, json=edit).json()
+    assert api.patch(path, headers=author, json={**edit, "body": "过时修改"}).status_code == 409
+    assert api.patch(path, headers=editor, json={**edit, "draft_sha256": edited["draft_sha256"]}).status_code == 200
+
+    with SupportStore(tmp_path / "support.sqlite").connect() as db:
+        rows = db.execute("SELECT * FROM support_rule_draft_history WHERE draft_id = ? ORDER BY id", (draft_id,)).fetchall()
+    assert [row["action"] for row in rows] == ["created", "edited"]
+    assert [row["staff_id"] for row in rows] == [
+        SupportStore.session_id(headers["X-Demo-Staff"]) for headers in (author, editor)
+    ]
+    snapshots = [json.loads(row["snapshot"]) for row in rows]
+    assert [item["body"] for item in snapshots] == [model["body"], edit["body"]]
+    assert all(item["source_rule_id"] == "gift-nov-old" for item in snapshots)
 
 
 def test_creating_rule_draft_reuses_request_after_database_commit(api):

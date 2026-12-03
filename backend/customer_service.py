@@ -323,6 +323,13 @@ class SupportStore:
                     draft_id TEXT NOT NULL REFERENCES support_rule_drafts(id),
                     PRIMARY KEY (staff_id, request_id)
                 );
+                CREATE TABLE IF NOT EXISTS support_rule_draft_history (
+                    id INTEGER PRIMARY KEY, draft_id TEXT NOT NULL REFERENCES support_rule_drafts(id),
+                    staff_id TEXT NOT NULL REFERENCES support_staff(id),
+                    action TEXT NOT NULL, recorded_at TEXT NOT NULL, snapshot TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS support_rule_draft_history_draft
+                    ON support_rule_draft_history(draft_id, id);
                 CREATE INDEX IF NOT EXISTS support_rule_drafts_published ON support_rule_drafts(published_id);
                 CREATE TABLE IF NOT EXISTS support_rule_publications (
                     version_id TEXT PRIMARY KEY REFERENCES support_rule_versions(id),
@@ -709,8 +716,19 @@ class SupportStore:
             raise ValueError("生效日期须晚于上版开始日期且不早于演示日期，失效日期须晚于生效日期。")
         return base
 
+    @classmethod
+    def _record_draft_history(cls, db, draft_id, staff_id, action):
+        draft = cls._rule_drafts(db, draft_id).fetchone()
+        fields = ("base_rule_id", "starts_at", "ends_at", "body", "source_rule_id", "archived_at", "published_id")
+        snapshot = {key: draft[key] for key in fields}
+        db.execute("""
+            INSERT INTO support_rule_draft_history (draft_id, staff_id, action, recorded_at, snapshot)
+            VALUES (?, ?, ?, ?, ?)
+        """, (draft_id, staff_id, action, datetime.now(timezone.utc).isoformat(),
+              json.dumps(snapshot, ensure_ascii=False)))
+
     def save_rule_draft(self, base_id, starts_at, ends_at, body, draft_id=None, *,
-                        reviewed_hash=None, source_rule_id=None, creation_key=None):
+                        staff_id, reviewed_hash=None, source_rule_id=None, creation_key=None):
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             if creation_key is not None:
@@ -742,8 +760,11 @@ class SupportStore:
                 if source is None or self._rule_scope(source) != self._rule_scope(base):
                     raise ValueError("正文来源须为同一适用范围的已发布版本。")
             if draft_id:
+                if (previous["starts_at"], previous["ends_at"], previous["body"]) == (starts_at, ends_at, body):
+                    return draft_id
                 db.execute("UPDATE support_rule_drafts SET starts_at = ?, ends_at = ?, body = ? WHERE id = ?",
                            (starts_at, ends_at, body, draft_id))
+                self._record_draft_history(db, draft_id, staff_id, "edited")
             else:
                 draft_id = uuid4().hex
                 db.execute("INSERT INTO support_rule_drafts VALUES (?, ?, ?, ?, ?, NULL)",
@@ -753,6 +774,7 @@ class SupportStore:
                 if creation_key is not None:
                     db.execute("INSERT INTO support_rule_draft_requests VALUES (?, ?, ?, ?)",
                                (*creation_key, payload_hash, draft_id))
+                self._record_draft_history(db, draft_id, staff_id, "created")
         return draft_id
 
     @staticmethod

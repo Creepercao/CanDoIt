@@ -239,19 +239,20 @@ def get_version_draft_template(version_id: Annotated[str, ApiPath(min_length=1, 
 @router.post("/staff/rules/drafts", status_code=201)
 def save_draft(request: CreateRuleDraft, staff: Staff):
     creation_key = (staff.id, request.request_id.hex) if request.request_id else None
-    return write_draft(request, staff.store, creation_key=creation_key)
+    return write_draft(request, staff, creation_key=creation_key)
 
 
 @router.patch("/staff/rules/drafts/{draft_id}")
 def edit_draft(draft_id: UUID, request: EditRuleDraft, staff: Staff):
-    return write_draft(request, staff.store, draft_id.hex, request.draft_sha256)
+    return write_draft(request, staff, draft_id.hex, request.draft_sha256)
 
 
-def write_draft(request, store, draft_id=None, reviewed_hash=None, *, creation_key=None):
+def write_draft(request, staff, draft_id=None, reviewed_hash=None, *, creation_key=None):
+    store = staff.store
     try:
         draft_id = store.save_rule_draft(request.base_rule_id, request.starts_at.isoformat(),
                                          request.ends_at.isoformat() if request.ends_at else None, request.body,
-                                         draft_id, reviewed_hash=reviewed_hash, source_rule_id=request.source_rule_id,
+                                         draft_id, staff_id=staff.id, reviewed_hash=reviewed_hash, source_rule_id=request.source_rule_id,
                                          creation_key=creation_key)
         return store.preview_rule(draft_id)
     except LookupError as exc:
