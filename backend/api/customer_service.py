@@ -269,6 +269,15 @@ def preview_draft(draft_id: UUID, staff: Staff):
         raise HTTPException(404, str(exc)) from exc
 
 
+@router.get("/staff/rules/drafts/{draft_id}/history")
+def draft_history(draft_id: UUID, staff: Staff, limit: Annotated[int, Query(ge=1, le=50)] = 20,
+                  before: Annotated[int | None, Query(ge=1, le=2**63 - 1)] = None):
+    try:
+        return staff.store.draft_history(draft_id.hex, limit=limit, before=before)
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+
+
 @router.post("/staff/rules/drafts/{draft_id}/rebase")
 def rebase_draft(draft_id: UUID, request: RebaseRuleDraft, staff: Staff):
     try:

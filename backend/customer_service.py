@@ -727,6 +727,27 @@ class SupportStore:
         """, (draft_id, staff_id, action, datetime.now(timezone.utc).isoformat(),
               json.dumps(snapshot, ensure_ascii=False)))
 
+    @staticmethod
+    def _draft_history_entry(row):
+        return {**dict(row), "snapshot": json.loads(row["snapshot"])}
+
+    def draft_history(self, draft_id, *, limit, before=None):
+        with self.connect() as db:
+            db.execute("BEGIN")
+            if self._rule_drafts(db, draft_id).fetchone() is None:
+                raise LookupError("找不到该规则草稿。")
+            query = """
+                SELECT id, action, recorded_at, substr(staff_id, 1, 12) AS operator, snapshot
+                FROM support_rule_draft_history WHERE draft_id = ?
+            """
+            params = (draft_id,)
+            if before is not None:
+                query += " AND id < ?"
+                params += (before,)
+            rows = db.execute(query + " ORDER BY id DESC LIMIT ?", (*params, limit + 1)).fetchall()
+            return {"entries": [self._draft_history_entry(row) for row in rows[:limit]],
+                    "next_before": rows[limit - 1]["id"] if len(rows) > limit else None}
+
     def save_rule_draft(self, base_id, starts_at, ends_at, body, draft_id=None, *,
                         staff_id, reviewed_hash=None, source_rule_id=None, creation_key=None):
         with self.connect() as db:

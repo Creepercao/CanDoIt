@@ -438,15 +438,29 @@ def test_draft_history_preserves_saved_content_without_duplicate_entries(api, tm
     assert api.patch(path, headers=author, json={**edit, "body": "过时修改"}).status_code == 409
     assert api.patch(path, headers=editor, json={**edit, "draft_sha256": edited["draft_sha256"]}).status_code == 200
 
-    with SupportStore(tmp_path / "support.sqlite").connect() as db:
-        rows = db.execute("SELECT * FROM support_rule_draft_history WHERE draft_id = ? ORDER BY id", (draft_id,)).fetchall()
-    assert [row["action"] for row in rows] == ["created", "edited"]
-    assert [row["staff_id"] for row in rows] == [
-        SupportStore.session_id(headers["X-Demo-Staff"]) for headers in (author, editor)
+    history = path + "/history"
+    assert api.get(history).status_code == 401
+    assert api.get(history, headers=author, params={"limit": 51}).status_code == 422
+    first = api.get(history, headers=author, params={"limit": 1}).json()
+    assert first["next_before"] == first["entries"][0]["id"]
+    second = api.get(history, headers=author, params={"limit": 1, "before": first["next_before"]}).json()
+    assert second["next_before"] is None
+    rows = [*first["entries"], *second["entries"]]
+    assert [row["action"] for row in rows] == ["edited", "created"]
+    assert [row["operator"] for row in rows] == [
+        SupportStore.session_id(headers["X-Demo-Staff"])[:12] for headers in (editor, author)
     ]
-    snapshots = [json.loads(row["snapshot"]) for row in rows]
-    assert [item["body"] for item in snapshots] == [model["body"], edit["body"]]
+    assert all(row["recorded_at"].endswith("+00:00") for row in rows)
+    snapshots = [row["snapshot"] for row in rows]
+    assert [item["body"] for item in snapshots] == [edit["body"], model["body"]]
     assert all(item["source_rule_id"] == "gift-nov-old" for item in snapshots)
+
+    legacy = uuid4().hex
+    assert api.get(f"{root}/{legacy}/history", headers=author).status_code == 404
+    with SupportStore(tmp_path / "support.sqlite").connect() as db:
+        db.execute("INSERT INTO support_rule_drafts VALUES (?, ?, ?, NULL, ?, NULL)",
+                   (legacy, model["base_rule_id"], model["starts_at"], "旧数据库已有草稿"))
+    assert api.get(f"{root}/{legacy}/history", headers=author).json() == {"entries": [], "next_before": None}
 
 
 def test_creating_rule_draft_reuses_request_after_database_commit(api):
