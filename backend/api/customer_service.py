@@ -278,6 +278,14 @@ def draft_history(draft_id: UUID, staff: Staff, limit: Annotated[int, Query(ge=1
         raise HTTPException(404, str(exc)) from exc
 
 
+@router.get("/staff/rules/drafts/{draft_id}/history/{entry_id}/compare")
+def compare_draft_history(draft_id: UUID, entry_id: Annotated[int, ApiPath(ge=1, le=2**63 - 1)], staff: Staff):
+    try:
+        return staff.store.compare_draft_history(draft_id.hex, entry_id)
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+
+
 @router.post("/staff/rules/drafts/{draft_id}/rebase")
 def rebase_draft(draft_id: UUID, request: RebaseRuleDraft, staff: Staff):
     try:

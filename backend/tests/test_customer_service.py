@@ -463,6 +463,31 @@ def test_draft_history_preserves_saved_content_without_duplicate_entries(api, tm
     assert api.get(f"{root}/{legacy}/history", headers=author).json() == {"entries": [], "next_before": None}
 
 
+def test_history_comparison_uses_the_selected_draft_and_reports_saved_changes(api):
+    operator = staff_session(api)
+    root = PREFIX + "/staff/rules/drafts"
+    model = {"base_rule_id": "gift-nov-current", "starts_at": "2026-11-24",
+             "ends_at": "2026-11-26", "body": "单笔实付满 399 元。\n每单一份。"}
+    draft = api.post(root, headers=operator, json=model).json()
+    path = f"{root}/{draft['draft']['id']}"
+    original = api.get(path + "/history", headers=operator).json()["entries"][0]
+    updated = api.patch(path, headers=operator, json={**model, "draft_sha256": draft["draft_sha256"],
+                        "body": "单笔实付满 469 元。\n每单一份。", "ends_at": None}).json()
+    compare = f"/history/{original['id']}/compare"
+    assert api.get(path + compare).status_code == 401
+    change = api.get(path + compare, headers=operator).json()
+    assert change["entry"] == original
+    assert change["draft_sha256"] == updated["draft_sha256"]
+    assert change["field_changes"] == [{"field": "ends_at", "previous": "2026-11-26", "current": None}]
+    assert change["body_changes"] == [
+        {"kind": "deleted", "lines": ["单笔实付满 399 元。"]},
+        {"kind": "added", "lines": ["单笔实付满 469 元。"]},
+        {"kind": "unchanged", "lines": ["每单一份。"]},
+    ]
+    other = api.post(root, headers=operator, json=model).json()["draft"]["id"]
+    assert api.get(f"{root}/{other}" + compare, headers=operator).status_code == 404
+
+
 def test_creating_rule_draft_reuses_request_after_database_commit(api):
     operator = staff_session(api)
     root = PREFIX + "/staff/rules"

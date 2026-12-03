@@ -748,6 +748,26 @@ class SupportStore:
             return {"entries": [self._draft_history_entry(row) for row in rows[:limit]],
                     "next_before": rows[limit - 1]["id"] if len(rows) > limit else None}
 
+    def compare_draft_history(self, draft_id, entry_id):
+        with self.connect() as db:
+            db.execute("BEGIN")
+            draft = self._rule_drafts(db, draft_id).fetchone()
+            row = db.execute("""
+                SELECT id, action, recorded_at, substr(staff_id, 1, 12) AS operator, snapshot
+                FROM support_rule_draft_history WHERE id = ? AND draft_id = ?
+            """, (entry_id, draft_id)).fetchone()
+            if row is None or draft is None:
+                raise LookupError("找不到该草稿的历史记录。")
+            entry = self._draft_history_entry(row)
+            before = entry["snapshot"]
+            fields = ("base_rule_id", "starts_at", "ends_at", "archived_at", "published_id")
+            differences = [
+                {"field": key, "previous": before[key], "current": draft[key]}
+                for key in fields if before[key] != draft[key]
+            ]
+            return {"entry": entry, "draft_sha256": self._draft_hash(draft), "field_changes": differences,
+                    "body_changes": self._rule_body_changes(before["body"], draft["body"])}
+
     def save_rule_draft(self, base_id, starts_at, ends_at, body, draft_id=None, *,
                         staff_id, reviewed_hash=None, source_rule_id=None, creation_key=None):
         with self.connect() as db:
