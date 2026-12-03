@@ -782,7 +782,7 @@ class SupportStore:
         if draft["archived_at"]:
             raise ValueError("草稿已归档，请恢复后再操作。")
 
-    def set_rule_draft_archived(self, draft_id, reviewed_hash, archived):
+    def set_rule_draft_archived(self, draft_id, reviewed_hash, archived, *, staff_id):
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             draft = self._rule_drafts(db, draft_id).fetchone()
@@ -799,8 +799,9 @@ class SupportStore:
                 INSERT INTO support_rule_draft_lifecycle (draft_id, archived_at, revision) VALUES (?, ?, 1)
                 ON CONFLICT(draft_id) DO UPDATE SET archived_at = excluded.archived_at, revision = revision + 1
             """, (draft_id, timestamp))
+            self._record_draft_history(db, draft_id, staff_id, "archived" if archived else "restored")
 
-    def rebase_rule_draft(self, draft_id, reviewed_hash, target_id):
+    def rebase_rule_draft(self, draft_id, reviewed_hash, target_id, *, staff_id):
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             draft = self._rule_drafts(db, draft_id).fetchone()
@@ -820,6 +821,7 @@ class SupportStore:
             self._validate_rule_change(rules, target_id, plan["starts_at"], plan["ends_at"])
             db.execute("UPDATE support_rule_drafts SET base_rule_id = ?, starts_at = ?, ends_at = ? WHERE id = ?",
                        (target_id, plan["starts_at"], plan["ends_at"], draft_id))
+            self._record_draft_history(db, draft_id, staff_id, "rebased")
 
     def preview_rule(self, draft_id):
         with self.connect() as db:
@@ -914,6 +916,7 @@ class SupportStore:
             if review is not None:
                 db.execute("INSERT INTO support_rule_reviews VALUES (?, ?, ?)",
                            (rule_id, review["review_sha256"], json.dumps(review, ensure_ascii=False)))
+            self._record_draft_history(db, draft_id, staff_id, "published")
             return rule_id
 
     def get_rule_review(self, version_id):

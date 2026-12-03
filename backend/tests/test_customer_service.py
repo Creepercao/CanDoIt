@@ -342,7 +342,7 @@ def test_stale_rule_draft_preview_moves_the_window_without_changing_duration(api
     ]
 
 
-def test_rebase_preserves_draft_source_and_requires_the_reviewed_latest_version(api):
+def test_rebase_preserves_draft_source_and_requires_the_reviewed_latest_version(api, tmp_path):
     operator = staff_session(api)
     root = PREFIX + "/staff/rules/drafts"
     model = {"base_rule_id": "gift-nov-current", "starts_at": "2026-11-24", "ends_at": "2026-11-26",
@@ -374,9 +374,14 @@ def test_rebase_preserves_draft_source_and_requires_the_reviewed_latest_version(
     }).status_code == 409
     after = api.get(path, headers=operator).json()
     assert after["published"] is None
+    with SupportStore(tmp_path / "support.sqlite").connect() as db:
+        history = db.execute("SELECT action, snapshot FROM support_rule_draft_history WHERE draft_id = ? ORDER BY id",
+                             (waiting["draft"]["id"],)).fetchall()
+    assert [row["action"] for row in history] == ["created", "rebased"]
+    assert json.loads(history[-1]["snapshot"])["base_rule_id"] == latest
 
 
-def test_archiving_draft_is_reversible_and_invalidates_previous_reviews(api):
+def test_archiving_draft_is_reversible_and_invalidates_previous_reviews(api, tmp_path):
     operator = staff_session(api)
     root = PREFIX + "/staff/rules"
     body = {"base_rule_id": "gift-nov-current", "source_rule_id": "gift-nov-old",
@@ -406,9 +411,17 @@ def test_archiving_draft_is_reversible_and_invalidates_previous_reviews(api):
     restored_hash = {"draft_sha256": restored["draft_sha256"]}
     assert api.post(path + "/publish", headers=operator,
                     json={**restored_hash, "review_sha256": review["review_sha256"]}).status_code == 409
-    assert api.post(path + "/publish", headers=operator, json=restored_hash).status_code == 200
+    released = api.post(path + "/publish", headers=operator, json=restored_hash)
+    assert released.status_code == 200
+    assert api.post(path + "/publish", headers=staff_session(api), json=restored_hash).status_code == 200
     assert api.patch(path + "/archive", headers=operator,
                      json={**restored_hash, "archived": True}).status_code == 409
+    with SupportStore(tmp_path / "support.sqlite").connect() as db:
+        history = db.execute("SELECT action, snapshot FROM support_rule_draft_history WHERE draft_id = ? ORDER BY id",
+                             (before["draft"]["id"],)).fetchall()
+    assert [row["action"] for row in history] == ["created", "archived", "restored", "published"]
+    assert json.loads(history[1]["snapshot"])["archived_at"] == archived["draft"]["archived_at"]
+    assert json.loads(history[-1]["snapshot"])["published_id"] == released.json()["published"]["id"]
 
 
 def test_draft_history_preserves_saved_content_without_duplicate_entries(api, tmp_path):

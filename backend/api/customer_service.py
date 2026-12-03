@@ -272,7 +272,7 @@ def preview_draft(draft_id: UUID, staff: Staff):
 @router.post("/staff/rules/drafts/{draft_id}/rebase")
 def rebase_draft(draft_id: UUID, request: RebaseRuleDraft, staff: Staff):
     try:
-        staff.store.rebase_rule_draft(draft_id.hex, request.draft_sha256, request.target_rule_id)
+        staff.store.rebase_rule_draft(draft_id.hex, request.draft_sha256, request.target_rule_id, staff_id=staff.id)
         return staff.store.preview_rule(draft_id.hex)
     except LookupError as exc:
         raise HTTPException(404, str(exc)) from exc
@@ -283,7 +283,7 @@ def rebase_draft(draft_id: UUID, request: RebaseRuleDraft, staff: Staff):
 @router.patch("/staff/rules/drafts/{draft_id}/archive")
 def archive_draft(draft_id: UUID, request: ArchiveRuleDraft, staff: Staff):
     try:
-        staff.store.set_rule_draft_archived(draft_id.hex, request.draft_sha256, request.archived)
+        staff.store.set_rule_draft_archived(draft_id.hex, request.draft_sha256, request.archived, staff_id=staff.id)
         return staff.store.preview_rule(draft_id.hex)
     except LookupError as exc:
         raise HTTPException(404, str(exc)) from exc
