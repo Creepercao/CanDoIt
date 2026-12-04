@@ -33,6 +33,7 @@ const history = ref(null)
 const comparison = ref(null)
 const changedElsewhere = ref(false)
 const previewReuse = ref(false)
+const reuseSource = ref(null)
 
 async function loadHistory(before = null) {
   await props.perform(async () => {
@@ -43,6 +44,7 @@ async function loadHistory(before = null) {
     if (before === null) {
       comparison.value = null
       previewReuse.value = false
+      reuseSource.value = null
     }
   })
 }
@@ -58,6 +60,18 @@ async function compareEntry(id) {
       return
     }
     comparison.value = result
+  })
+}
+
+async function toggleReuseSource(entry) {
+  if (reuseSource.value?.parentId === entry.id) {
+    reuseSource.value = null
+    return
+  }
+  await props.perform(async () => {
+    const sourceId = entry.snapshot.source_entry_id
+    const source = await props.request(`/rules/drafts/${props.draftId}/history/${sourceId}`)
+    reuseSource.value = { parentId: entry.id, source }
   })
 }
 
@@ -80,6 +94,15 @@ function formatField(field, value) {
             <p class="meta">基准版本 {{ entry.snapshot.base_rule_id }} · {{ entry.snapshot.starts_at }} 生效<span v-if="entry.snapshot.ends_at">，{{ entry.snapshot.ends_at }} 起失效</span></p>
             <p v-if="entry.snapshot.source_rule_id" class="meta">正文来源 {{ entry.snapshot.source_rule_id }}</p>
             <p class="snapshot-body">{{ entry.snapshot.body }}</p>
+            <button v-if="entry.snapshot.source_entry_id" :disabled="busy"
+              :aria-expanded="reuseSource?.parentId === entry.id" @click="toggleReuseSource(entry)">
+              {{ reuseSource?.parentId === entry.id ? '收起复用来源' : '查看复用来源' }}
+            </button>
+            <section v-if="reuseSource?.parentId === entry.id" class="differences" aria-label="历史正文来源">
+              <p class="meta">{{ actions[reuseSource.source.action] }} · {{ formatTime(reuseSource.source.recorded_at) }}
+                · 模拟客服 {{ reuseSource.source.operator }}</p>
+              <p class="snapshot-body">{{ reuseSource.source.snapshot.body }}</p>
+            </section>
             <button :disabled="busy" @click="compareEntry(entry.id)">与当前草稿比对</button>
             <section v-if="comparison?.entry.id === entry.id" class="differences" aria-label="历史草稿差异">
               <dl v-if="comparison.field_changes.length" class="meta">
