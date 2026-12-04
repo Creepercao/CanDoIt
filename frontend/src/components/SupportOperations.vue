@@ -200,6 +200,17 @@ async function setDraftArchived(archived) {
   })
 }
 
+async function reuseDraftBody(entryId) {
+  await perform(async () => {
+    const { draft, draft_sha256 } = preview.value
+    const path = `/rules/drafts/${draft.id}/history/${entryId}/reuse-body`
+    preview.value = await request(path, 'post', { draft_sha256 })
+    resetDraftReview(preview.value.draft.starts_at)
+    draftNotice.value = '已保存历史正文，请重新试跑。'
+    await reloadCatalog()
+  })
+}
+
 async function publishRule() {
   await perform(async () => {
     preview.value = await request(`/rules/drafts/${preview.value.draft.id}/publish`, 'post', {
@@ -521,7 +532,7 @@ function timeLabel(value) {
             </div>
             <SupportDraftHistory :key="JSON.stringify([preview.draft.id, preview.draft_sha256, preview.state])"
               :draft-id="preview.draft.id" :draft-hash="preview.draft_sha256" :published-id="preview.draft.published_id"
-              :request="request" :perform="perform" :format-time="timeLabel" :busy="busy" />
+              :request="request" :perform="perform" :format-time="timeLabel" :busy="busy" @reuse-body="reuseDraftBody" />
             <section v-if="boundaryReview" class="evidence" aria-label="关键日期试跑">
               <p role="status">已试跑 {{ boundaryReview.checks.length }} 个关键日期</p>
               <p class="hint">发布时会核验并归档这次试跑结果。</p>

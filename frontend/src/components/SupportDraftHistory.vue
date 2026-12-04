@@ -11,6 +11,7 @@ const props = defineProps({
   formatTime: { type: Function, required: true },
   busy: Boolean,
 })
+const emit = defineEmits(['reuse-body'])
 
 const actions = {
   created: '创建草稿',
@@ -19,6 +20,7 @@ const actions = {
   archived: '归档草稿',
   restored: '恢复草稿',
   published: '发布规则',
+  reused_body: '复用历史正文',
 }
 const fieldLabels = {
   base_rule_id: '基准版本',
@@ -30,6 +32,7 @@ const fieldLabels = {
 const history = ref(null)
 const comparison = ref(null)
 const changedElsewhere = ref(false)
+const previewReuse = ref(false)
 
 async function loadHistory(before = null) {
   await props.perform(async () => {
@@ -37,7 +40,10 @@ async function loadHistory(before = null) {
     const page = await props.request(`/rules/drafts/${props.draftId}/history${suffix}`)
     const entries = before === null ? page.entries : [...history.value.entries, ...page.entries]
     history.value = { ...page, entries }
-    if (before === null) comparison.value = null
+    if (before === null) {
+      comparison.value = null
+      previewReuse.value = false
+    }
   })
 }
 
@@ -45,6 +51,7 @@ async function compareEntry(id) {
   await props.perform(async () => {
     comparison.value = null
     changedElsewhere.value = false
+    previewReuse.value = false
     const result = await props.request(`/rules/drafts/${props.draftId}/history/${id}/compare`)
     if (result.draft_sha256 !== props.draftHash || result.published_id !== props.publishedId) {
       changedElsewhere.value = true
@@ -82,6 +89,15 @@ function formatField(field, value) {
                 </template>
               </dl>
               <SupportRuleChanges :changes="comparison.body_changes" />
+              <button v-if="comparison.reuse_body_changes && !previewReuse" :disabled="busy" @click="previewReuse = true">
+                预览复用正文
+              </button>
+              <section v-if="previewReuse" class="differences" aria-label="复用历史正文预览">
+                <p class="meta">确认后仅替换当前草稿的正文，沿用当前生效日期和规则基准。</p>
+                <SupportRuleChanges :changes="comparison.reuse_body_changes" />
+                <button :disabled="busy" @click="emit('reuse-body', entry.id)">确认复用正文</button>
+                <button :disabled="busy" @click="previewReuse = false">取消复用</button>
+              </section>
             </section>
           </details>
         </li>
