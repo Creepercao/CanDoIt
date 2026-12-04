@@ -806,6 +806,7 @@ class SupportStore:
                     return draft_id
                 db.execute("UPDATE support_rule_drafts SET starts_at = ?, ends_at = ?, body = ? WHERE id = ?",
                            (starts_at, ends_at, body, draft_id))
+                self._advance_draft_revision(db, draft_id)
                 self._record_draft_history(db, draft_id, staff_id, "edited")
             else:
                 draft_id = uuid4().hex
@@ -824,6 +825,13 @@ class SupportStore:
         if draft["archived_at"]:
             raise ValueError("草稿已归档，请恢复后再操作。")
 
+    @staticmethod
+    def _advance_draft_revision(db, draft_id, archived_at=None):
+        db.execute("""
+            INSERT INTO support_rule_draft_lifecycle (draft_id, archived_at, revision) VALUES (?, ?, 1)
+            ON CONFLICT(draft_id) DO UPDATE SET archived_at = excluded.archived_at, revision = revision + 1
+        """, (draft_id, archived_at))
+
     def set_rule_draft_archived(self, draft_id, reviewed_hash, archived, *, staff_id):
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
@@ -837,10 +845,7 @@ class SupportStore:
             if bool(draft["archived_at"]) == archived:
                 return
             timestamp = datetime.now(timezone.utc).isoformat() if archived else None
-            db.execute("""
-                INSERT INTO support_rule_draft_lifecycle (draft_id, archived_at, revision) VALUES (?, ?, 1)
-                ON CONFLICT(draft_id) DO UPDATE SET archived_at = excluded.archived_at, revision = revision + 1
-            """, (draft_id, timestamp))
+            self._advance_draft_revision(db, draft_id, timestamp)
             self._record_draft_history(db, draft_id, staff_id, "archived" if archived else "restored")
 
     def rebase_rule_draft(self, draft_id, reviewed_hash, target_id, *, staff_id):
@@ -863,6 +868,7 @@ class SupportStore:
             self._validate_rule_change(rules, target_id, plan["starts_at"], plan["ends_at"])
             db.execute("UPDATE support_rule_drafts SET base_rule_id = ?, starts_at = ?, ends_at = ? WHERE id = ?",
                        (target_id, plan["starts_at"], plan["ends_at"], draft_id))
+            self._advance_draft_revision(db, draft_id)
             self._record_draft_history(db, draft_id, staff_id, "rebased")
 
     def preview_rule(self, draft_id):

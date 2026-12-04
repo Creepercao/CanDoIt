@@ -364,7 +364,7 @@ def test_rebase_preserves_draft_source_and_requires_the_reviewed_latest_version(
     assert api.post(path + "/rebase", headers=operator, json=request).status_code == 409
     assert api.get(path, headers=operator).json()["draft"] == waiting["draft"]
     rebased = api.post(path + "/rebase", headers=operator, json={**request, "target_rule_id": latest}).json()
-    assert rebased["draft"] == {**waiting["draft"], "base_rule_id": latest,
+    assert rebased["draft"] == {**waiting["draft"], "base_rule_id": latest, "lifecycle_revision": 1,
                                "starts_at": "2026-11-27", "ends_at": "2026-11-29"}
     assert rebased["impact"]["publishable"] and rebased["rebase"] is None
     assert rebased["draft_sha256"] != waiting["draft_sha256"]
@@ -379,6 +379,27 @@ def test_rebase_preserves_draft_source_and_requires_the_reviewed_latest_version(
                              (waiting["draft"]["id"],)).fetchall()
     assert [row["action"] for row in history] == ["created", "rebased"]
     assert json.loads(history[-1]["snapshot"])["base_rule_id"] == latest
+
+
+def test_draft_editing_back_to_original_cannot_revive_an_old_review(api):
+    operator = staff_session(api)
+    root = PREFIX + "/staff/rules/drafts"
+    model = {"base_rule_id": "gift-nov-current", "starts_at": "2026-11-24", "body": "原始满赠正文。"}
+    first = api.post(root, headers=operator, json=model).json()
+    path = f"{root}/{first['draft']['id']}"
+    review = api.get(path + "/quality/boundaries", headers=operator).json()
+    edited = api.patch(path, headers=operator, json={
+        **model, "body": "修改后的满赠正文。", "draft_sha256": first["draft_sha256"],
+    }).json()
+    reverted = api.patch(path, headers=operator, json={**model, "draft_sha256": edited["draft_sha256"]}).json()
+    assert reverted["draft"]["body"] == first["draft"]["body"]
+    assert len({first["draft_sha256"], edited["draft_sha256"], reverted["draft_sha256"]}) == 3
+    assert api.patch(path, headers=operator, json={
+        **model, "body": "旧页面的新内容", "draft_sha256": first["draft_sha256"],
+    }).status_code == 409
+    assert api.post(path + "/publish", headers=operator, json={
+        "draft_sha256": reverted["draft_sha256"], "review_sha256": review["review_sha256"],
+    }).status_code == 409
 
 
 def test_archiving_draft_is_reversible_and_invalidates_previous_reviews(api, tmp_path):
