@@ -731,6 +731,16 @@ class SupportStore:
     def _draft_history_entry(row):
         return {**dict(row), "snapshot": json.loads(row["snapshot"])}
 
+    @classmethod
+    def _get_draft_history_entry(cls, db, draft_id, entry_id):
+        row = db.execute("""
+            SELECT id, action, recorded_at, substr(staff_id, 1, 12) AS operator, snapshot
+            FROM support_rule_draft_history WHERE id = ? AND draft_id = ?
+        """, (entry_id, draft_id)).fetchone()
+        if row is None:
+            raise LookupError("找不到该草稿的历史记录。")
+        return cls._draft_history_entry(row)
+
     def draft_history(self, draft_id, *, limit, before=None):
         with self.connect() as db:
             db.execute("BEGIN")
@@ -752,22 +762,28 @@ class SupportStore:
         with self.connect() as db:
             db.execute("BEGIN")
             draft = self._rule_drafts(db, draft_id).fetchone()
-            row = db.execute("""
-                SELECT id, action, recorded_at, substr(staff_id, 1, 12) AS operator, snapshot
-                FROM support_rule_draft_history WHERE id = ? AND draft_id = ?
-            """, (entry_id, draft_id)).fetchone()
-            if row is None or draft is None:
+            if draft is None:
                 raise LookupError("找不到该草稿的历史记录。")
-            entry = self._draft_history_entry(row)
+            entry = self._get_draft_history_entry(db, draft_id, entry_id)
             before = entry["snapshot"]
             fields = ("base_rule_id", "starts_at", "ends_at", "archived_at", "published_id")
             differences = [
                 {"field": key, "previous": before[key], "current": draft[key]}
                 for key in fields if before[key] != draft[key]
             ]
+            reuse_changes = None
+            if not draft["published_id"] and not draft["archived_at"] and before["body"] != draft["body"]:
+                rules = self._rules(db)
+                try:
+                    self._validate_rule_change(rules, draft["base_rule_id"], draft["starts_at"], draft["ends_at"])
+                except ValueError:
+                    pass
+                else:
+                    reuse_changes = self._rule_body_changes(draft["body"], before["body"])
             return {"entry": entry, "draft_sha256": self._draft_hash(draft), "field_changes": differences,
                     "published_id": draft["published_id"],
-                    "body_changes": self._rule_body_changes(before["body"], draft["body"])}
+                    "body_changes": self._rule_body_changes(before["body"], draft["body"]),
+                    "reuse_body_changes": reuse_changes}
 
     def save_rule_draft(self, base_id, starts_at, ends_at, body, draft_id=None, *,
                         staff_id, reviewed_hash=None, source_rule_id=None, creation_key=None):

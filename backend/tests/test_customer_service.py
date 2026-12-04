@@ -505,6 +505,15 @@ def test_history_comparison_uses_the_selected_draft_and_reports_saved_changes(ap
         {"kind": "added", "lines": ["单笔实付满 469 元。"]},
         {"kind": "unchanged", "lines": ["每单一份。"]},
     ]
+    assert change["reuse_body_changes"] == [
+        {"kind": "deleted", "lines": ["单笔实付满 469 元。"]},
+        {"kind": "added", "lines": ["单笔实付满 399 元。"]},
+        {"kind": "unchanged", "lines": ["每单一份。"]},
+    ]
+    latest_entry = api.get(path + "/history", headers=operator).json()["entries"][0]
+    assert api.get(f"{path}/history/{latest_entry['id']}/compare", headers=operator).json()["reuse_body_changes"] is None
+    api.patch(path + "/archive", headers=operator, json={"archived": True, "draft_sha256": updated["draft_sha256"]})
+    assert api.get(path + compare, headers=operator).json()["reuse_body_changes"] is None
     other = api.post(root, headers=operator, json=model).json()["draft"]["id"]
     assert api.get(f"{root}/{other}" + compare, headers=operator).status_code == 404
 
