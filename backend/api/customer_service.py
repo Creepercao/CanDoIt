@@ -18,6 +18,7 @@ router = APIRouter(prefix="/customer-service", tags=["customer-service"])
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)]
 OrderId = Annotated[str, StringConstraints(pattern=r"^DEMO-\d{4}$")]
 DraftHash = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
+DraftHistoryEntryId = Annotated[int, ApiPath(ge=1, le=2**63 - 1)]
 
 
 class StartSession(BaseModel):
@@ -283,16 +284,23 @@ def draft_history(draft_id: UUID, staff: Staff, limit: Annotated[int, Query(ge=1
 
 
 @router.get("/staff/rules/drafts/{draft_id}/history/{entry_id}/compare")
-def compare_draft_history(draft_id: UUID, entry_id: Annotated[int, ApiPath(ge=1, le=2**63 - 1)], staff: Staff):
+def compare_draft_history(draft_id: UUID, entry_id: DraftHistoryEntryId, staff: Staff):
     try:
         return staff.store.compare_draft_history(draft_id.hex, entry_id)
     except LookupError as exc:
         raise HTTPException(404, str(exc)) from exc
 
 
+@router.get("/staff/rules/drafts/{draft_id}/history/{entry_id}")
+def draft_history_entry(draft_id: UUID, entry_id: DraftHistoryEntryId, staff: Staff):
+    try:
+        return staff.store.draft_history_entry(draft_id.hex, entry_id)
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+
+
 @router.post("/staff/rules/drafts/{draft_id}/history/{entry_id}/reuse-body")
-def reuse_draft_body(draft_id: UUID, entry_id: Annotated[int, ApiPath(ge=1, le=2**63 - 1)],
-                     request: ReuseDraftBody, staff: Staff):
+def reuse_draft_body(draft_id: UUID, entry_id: DraftHistoryEntryId, request: ReuseDraftBody, staff: Staff):
     try:
         staff.store.reuse_draft_history_body(draft_id.hex, entry_id, request.draft_sha256, staff_id=staff.id)
         return staff.store.preview_rule(draft_id.hex)

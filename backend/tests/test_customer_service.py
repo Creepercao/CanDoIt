@@ -546,6 +546,11 @@ def test_reusing_draft_history_body_preserves_dates_and_checks_concurrent_edits(
     assert api.post(path + reuse, headers=operator, json=current_request).status_code == 409
     reused = api.get(path + "/history", headers=operator).json()["entries"][0]
     assert reused["action"] == "reused_body" and reused["snapshot"]["source_entry_id"] == origin["id"]
+    source_path = f"/history/{reused['snapshot']['source_entry_id']}"
+    assert api.get(path + source_path).status_code == 401
+    assert api.get(f"{root}/{other['draft']['id']}" + source_path, headers=operator).status_code == 404
+    assert api.get(path + source_path, headers=staff_session(api)).json() == origin
+    assert api.get(path + "/history", headers=operator, params={"limit": 1}).json()["entries"] == [reused]
     assert api.post(path + "/publish", headers=operator, json={"draft_sha256": saved["draft_sha256"]}).status_code == 200
     assert api.post(path + reuse, headers=operator, json={"draft_sha256": saved["draft_sha256"]}).status_code == 409
 

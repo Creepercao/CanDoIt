@@ -743,6 +743,10 @@ class SupportStore:
             raise LookupError("找不到该草稿的历史记录。")
         return cls._draft_history_entry(row)
 
+    def draft_history_entry(self, draft_id, entry_id):
+        with self.connect() as db:
+            return self._get_draft_history_entry(db, draft_id, entry_id)
+
     def draft_history(self, draft_id, *, limit, before=None):
         with self.connect() as db:
             db.execute("BEGIN")
