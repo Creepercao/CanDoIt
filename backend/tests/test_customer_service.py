@@ -518,6 +518,38 @@ def test_history_comparison_uses_the_selected_draft_and_reports_saved_changes(ap
     assert api.get(f"{root}/{other}" + compare, headers=operator).status_code == 404
 
 
+def test_reusing_draft_history_body_preserves_dates_and_checks_concurrent_edits(api):
+    operator = staff_session(api)
+    root = PREFIX + "/staff/rules/drafts"
+    model = {"base_rule_id": "gift-nov-current", "source_rule_id": "gift-nov-old",
+             "starts_at": "2026-11-24", "ends_at": "2026-11-26", "body": "旧满赠正文。"}
+    initial = api.post(root, headers=operator, json=model).json()
+    path = f"{root}/{initial['draft']['id']}"
+    origin = api.get(path + "/history", headers=operator).json()["entries"][0]
+    reuse = f"/history/{origin['id']}/reuse-body"
+    edited = api.patch(path, headers=operator, json={
+        **model, "body": "新满赠正文。", "ends_at": "2026-11-29", "draft_sha256": initial["draft_sha256"],
+    }).json()
+    old_request = {"draft_sha256": initial["draft_sha256"]}
+    current_request = {"draft_sha256": edited["draft_sha256"]}
+    assert api.post(path + reuse, json=current_request).status_code == 401
+    assert api.post(path + reuse, headers=operator, json=old_request).status_code == 409
+    other = api.post(root, headers=operator, json=model).json()
+    assert api.post(f"{root}/{other['draft']['id']}" + reuse, headers=operator,
+                    json={"draft_sha256": other["draft_sha256"]}).status_code == 404
+    result = api.post(path + reuse, headers=operator, json=current_request)
+    assert result.status_code == 200
+    saved = result.json()
+    assert saved["draft"] == {**edited["draft"], "body": model["body"], "lifecycle_revision": 2}
+    assert saved["state"] == "ready" and saved["published"] is None
+    assert saved["draft_sha256"] not in (initial["draft_sha256"], edited["draft_sha256"])
+    assert api.post(path + reuse, headers=operator, json=current_request).status_code == 409
+    reused = api.get(path + "/history", headers=operator).json()["entries"][0]
+    assert reused["action"] == "reused_body" and reused["snapshot"]["source_entry_id"] == origin["id"]
+    assert api.post(path + "/publish", headers=operator, json={"draft_sha256": saved["draft_sha256"]}).status_code == 200
+    assert api.post(path + reuse, headers=operator, json={"draft_sha256": saved["draft_sha256"]}).status_code == 409
+
+
 def test_creating_rule_draft_reuses_request_after_database_commit(api):
     operator = staff_session(api)
     root = PREFIX + "/staff/rules"

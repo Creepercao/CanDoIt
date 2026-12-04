@@ -717,10 +717,12 @@ class SupportStore:
         return base
 
     @classmethod
-    def _record_draft_history(cls, db, draft_id, staff_id, action):
+    def _record_draft_history(cls, db, draft_id, staff_id, action, *, source_entry_id=None):
         draft = cls._rule_drafts(db, draft_id).fetchone()
         fields = ("base_rule_id", "starts_at", "ends_at", "body", "source_rule_id", "archived_at", "published_id")
         snapshot = {key: draft[key] for key in fields}
+        if source_entry_id is not None:
+            snapshot["source_entry_id"] = source_entry_id
         db.execute("""
             INSERT INTO support_rule_draft_history (draft_id, staff_id, action, recorded_at, snapshot)
             VALUES (?, ?, ?, ?, ?)
@@ -784,6 +786,26 @@ class SupportStore:
                     "published_id": draft["published_id"],
                     "body_changes": self._rule_body_changes(before["body"], draft["body"]),
                     "reuse_body_changes": reuse_changes}
+
+    def reuse_draft_history_body(self, draft_id, entry_id, reviewed_hash, *, staff_id):
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            draft = self._rule_drafts(db, draft_id).fetchone()
+            if draft is None:
+                raise LookupError("找不到该规则草稿。")
+            self._require_unarchived(draft)
+            if draft["published_id"]:
+                raise ValueError("已发布的草稿不能替换正文。")
+            if self._draft_hash(draft) != reviewed_hash:
+                raise ValueError("草稿已被更新，请重新打开后核对正文。")
+            entry = self._get_draft_history_entry(db, draft_id, entry_id)
+            self._validate_rule_change(self._rules(db), draft["base_rule_id"], draft["starts_at"], draft["ends_at"])
+            body = entry["snapshot"]["body"]
+            if body == draft["body"]:
+                return
+            db.execute("UPDATE support_rule_drafts SET body = ? WHERE id = ?", (body, draft_id))
+            self._advance_draft_revision(db, draft_id)
+            self._record_draft_history(db, draft_id, staff_id, "reused_body", source_entry_id=entry_id)
 
     def save_rule_draft(self, base_id, starts_at, ends_at, body, draft_id=None, *,
                         staff_id, reviewed_hash=None, source_rule_id=None, creation_key=None):

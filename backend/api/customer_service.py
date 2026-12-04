@@ -79,6 +79,10 @@ class ArchiveRuleDraft(BaseModel):
     archived: bool
 
 
+class ReuseDraftBody(BaseModel):
+    draft_sha256: DraftHash
+
+
 def get_store():
     return SupportStore(Path(__file__).resolve().parents[2] / "temp" / "customer-service.sqlite")
 
@@ -284,6 +288,18 @@ def compare_draft_history(draft_id: UUID, entry_id: Annotated[int, ApiPath(ge=1,
         return staff.store.compare_draft_history(draft_id.hex, entry_id)
     except LookupError as exc:
         raise HTTPException(404, str(exc)) from exc
+
+
+@router.post("/staff/rules/drafts/{draft_id}/history/{entry_id}/reuse-body")
+def reuse_draft_body(draft_id: UUID, entry_id: Annotated[int, ApiPath(ge=1, le=2**63 - 1)],
+                     request: ReuseDraftBody, staff: Staff):
+    try:
+        staff.store.reuse_draft_history_body(draft_id.hex, entry_id, request.draft_sha256, staff_id=staff.id)
+        return staff.store.preview_rule(draft_id.hex)
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
 
 
 @router.post("/staff/rules/drafts/{draft_id}/rebase")
