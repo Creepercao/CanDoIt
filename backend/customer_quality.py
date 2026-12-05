@@ -145,10 +145,17 @@ def replay_draft_conversation(current, proposed, questions, *, buyer, product, c
         return replies
 
     current_replies, proposed_replies = replay(current), replay(proposed)
-    turns = [{"query": question, "current": before, "proposed": after}
-             for question, before, after in zip(questions, current_replies, proposed_replies, strict=True)]
+    turns = []
+    for question, before, after in zip(questions, current_replies, proposed_replies, strict=True):
+        fields = {key for key in before.keys() | after.keys() if before.get(key) != after.get(key)}
+        change = "unchanged"
+        if fields:
+            change = "citation" if fields == {"citation"} else "reply"
+        turns.append({"query": question, "current": before, "proposed": after, "change": change,
+                      "new_handoff": before["kind"] != "handoff" and after["kind"] == "handoff"})
     return {"evaluation_date": as_of.isoformat(), "buyer": buyer, "product": product, "channel": channel,
-            "turns": turns}
+            "turns": turns, "changed_turns": sum(turn["change"] != "unchanged" for turn in turns),
+            "new_handoffs": sum(turn["new_handoff"] for turn in turns)}
 
 
 def _evaluate(cases, rules, turn, as_of):

@@ -6,6 +6,26 @@ from backend import customer_quality
 from backend.customer_service import RULES
 
 
+def test_draft_conversation_distinguishes_citation_changes_and_handoffs():
+    base = next(rule for rule in RULES if rule[0] == "gift-nov-current")
+    questions = ["当前活动有什么赠品？", "DEMO-1001 下单时有什么赠品？"]
+    renamed = tuple(("candidate-gift", *rule[1:]) if rule == base else rule for rule in RULES)
+    options = {"buyer": "a", "product": "cream", "channel": "web"}
+    report = customer_quality.replay_draft_conversation(RULES, renamed, questions, **options)
+    first, historical = report["turns"]
+    assert report["changed_turns"] == 1 and report["new_handoffs"] == 0
+    assert first["change"] == "citation" and first["proposed"]["citation"]["rule_id"] == "candidate-gift"
+    assert first["proposed"]["text"] == first["current"]["text"]
+    assert historical["change"] == "unchanged"
+    assert historical["proposed"]["citation"]["effective_date"] == "2026-11-02"
+
+    no_current_gift = tuple(rule for rule in RULES if rule != base)
+    report = customer_quality.replay_draft_conversation(RULES, no_current_gift, questions, **options)
+    assert report["new_handoffs"] == 1
+    assert report["turns"][0]["new_handoff"] and report["turns"][0]["change"] == "reply"
+    assert report["turns"][1]["change"] == "unchanged"
+
+
 def test_draft_conversation_replay_carries_context_and_uses_only_local_rules(monkeypatch):
     def local_only(query, *, model_name):
         assert model_name == ""
