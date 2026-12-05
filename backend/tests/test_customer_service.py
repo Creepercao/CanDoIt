@@ -793,6 +793,42 @@ def test_scheduled_draft_quality_checks_at_start_and_exclusive_end(api):
     assert expired["changes"] == []
 
 
+def test_staff_can_replay_custom_turns_without_writing_draft_or_transcripts(api):
+    buyer, _ = session(api)
+    operator = staff_session(api)
+    root = PREFIX + "/staff/rules"
+    draft = api.post(root + "/drafts", headers=operator, json={
+        "base_rule_id": "gift-nov-current", "starts_at": "2026-11-24", "ends_at": "2026-11-26",
+        "body": "活动实付满 469 元赠旅行装。",
+    }).json()
+    draft_url = f"{root}/drafts/{draft['draft']['id']}"
+    path = draft_url + "/quality/replay"
+    payload = {
+        "draft_sha256": draft["draft_sha256"], "as_of": "2026-11-24", "buyer": "a",
+        "channel": "web", "product": "cream",
+        "questions": ["当前活动有什么赠品？", "下单时的赠品规则是什么？", "DEMO-1001"],
+    }
+    assert api.post(path, headers=buyer, json=payload).status_code == 401
+    assert api.post(path, headers=operator, json={**payload, "questions": ["问题"] * 7}).status_code == 422
+    assert api.post(path, headers=operator, json={**payload, "questions": [" "]}).status_code == 422
+    assert api.post(path, headers=operator, json={**payload, "draft_sha256": "0" * 64}).status_code == 409
+    initial = api.get(PREFIX + "/session", headers=buyer).json()
+    response = api.post(path, headers=operator, json=payload)
+    assert response.status_code == 200 and response.headers["Cache-Control"] == "no-store"
+    result = response.json()
+    assert result["draft_sha256"] == payload["draft_sha256"] and result["evaluation_date"] == "2026-11-24"
+    first, second, third = result["turns"]
+    assert "399" in first["current"]["text"] and "469" in first["proposed"]["text"]
+    assert second["proposed"]["kind"] == "clarify"
+    assert third["proposed"]["citation"]["rule_id"] == "gift-nov-old" and third["change"] == "unchanged"
+    assert result["changed_turns"] == 1
+    expired = api.post(path, headers=operator, json={**payload, "as_of": "2026-11-26"}).json()
+    assert expired["turns"][0]["new_handoff"]
+    assert api.get(draft_url, headers=operator).json() == draft
+    assert api.get(PREFIX + "/session", headers=buyer).json() == initial
+    assert api.get(PREFIX + "/staff/quality", headers=operator).json() == []
+
+
 def test_draft_boundary_quality_uses_one_snapshot_and_is_read_only(api, monkeypatch):
     from backend import customer_quality
 

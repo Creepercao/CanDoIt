@@ -10,7 +10,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Header, HTTPException, Path as ApiPath, Query, Response
 from pydantic import BaseModel, Field, StringConstraints
 
-from backend.customer_quality import compare_draft_quality, review_draft_boundaries, run_quality
+from backend.customer_quality import compare_draft_quality, replay_draft_conversation, review_draft_boundaries, run_quality
 from backend.customer_quality_report import render_boundary_report, render_quality_report
 from backend.customer_service import CHANNELS, DEMO_DATE, ORDERS, PRODUCTS, SupportStore, visible_order
 
@@ -82,6 +82,15 @@ class ArchiveRuleDraft(BaseModel):
 
 class ReuseDraftBody(BaseModel):
     draft_sha256: DraftHash
+
+
+class DraftConversation(BaseModel):
+    draft_sha256: DraftHash
+    as_of: date = DEMO_DATE
+    buyer: Literal["a", "b"] = "a"
+    product: Literal["cream", "cleanser"] = "cream"
+    channel: Literal["web", "live"] = "web"
+    questions: Annotated[list[Text], Field(min_length=1, max_length=6)]
 
 
 def get_store():
@@ -364,6 +373,18 @@ def preview_draft_quality(draft_id: UUID, staff: Staff, as_of: date = DEMO_DATE)
 @router.get("/staff/rules/drafts/{draft_id}/quality/boundaries")
 def preview_draft_boundaries(draft_id: UUID, staff: Staff):
     return review_draft_boundaries(*draft_quality_snapshot(draft_id, staff))
+
+
+@router.post("/staff/rules/drafts/{draft_id}/quality/replay")
+def replay_draft(draft_id: UUID, request: DraftConversation, staff: Staff):
+    current, proposed, draft_hash, _ = draft_quality_snapshot(draft_id, staff)
+    if draft_hash != request.draft_sha256:
+        raise HTTPException(409, "草稿已更新，请重新打开后试跑。")
+    result = replay_draft_conversation(
+        current, proposed, request.questions, buyer=request.buyer, product=request.product,
+        channel=request.channel, as_of=request.as_of,
+    )
+    return {**result, "draft_sha256": draft_hash}
 
 
 @router.get("/staff/rules/drafts/{draft_id}/quality/boundaries/report")
