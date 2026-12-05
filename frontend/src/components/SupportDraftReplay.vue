@@ -5,6 +5,7 @@ const props = defineProps({
   draftId: { type: String, required: true },
   draftHash: { type: String, required: true },
   asOf: { type: String, required: true },
+  topic: { type: String, required: true },
   initialProduct: { type: String, default: 'cream' },
   initialChannel: { type: String, default: 'web' },
   products: { type: Object, required: true },
@@ -24,6 +25,12 @@ const replyLabels = {
   policy: '规则答复', order: '订单查询', gift_review: '赠品核实',
   after_sale: '售后进度', unavailable: '订单不可用', clarify: '需要澄清', handoff: '转人工',
 }
+const ruleQuestions = {
+  gift: '当前活动有什么赠品？',
+  returns: '这款商品拆封后能退换吗？',
+  product: '这款商品的规格是什么？',
+}
+const demoOrder = computed(() => buyer.value === 'a' ? 'DEMO-1001' : 'DEMO-2001')
 const turns = computed(() => questions.value.split(/\r?\n/).map(line => line.trim()).filter(Boolean))
 const invalid = computed(() => turns.value.length > 6 || turns.value.some(question => question.length > 1000))
 
@@ -56,6 +63,10 @@ async function replay() {
         <label>渠道<select v-model="channel" :disabled="busy">
           <option v-for="(label, key) in channels" :key="key" :value="key">{{ label }}</option>
         </select></label>
+      </div>
+      <div class="scope" aria-label="示例问题">
+        <button v-if="ruleQuestions[topic]" type="button" :disabled="busy" @click="questions = ruleQuestions[topic]">填入规则咨询</button>
+        <button type="button" :disabled="busy" @click="questions = '下单时的赠品规则是什么？\n' + demoOrder">填入历史订单追问</button>
       </div>
       <label>顾客问题，每行一轮，最多 6 轮
         <textarea v-model="questions" rows="4" maxlength="6005" :disabled="busy" required />

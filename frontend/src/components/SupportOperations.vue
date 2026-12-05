@@ -536,6 +536,7 @@ function timeLabel(value) {
               :request="request" :perform="perform" :format-time="timeLabel" :busy="busy" @reuse-body="reuseDraftBody" />
             <SupportDraftReplay v-if="preview.impact?.publishable" :key="`replay-${preview.draft_sha256}`"
               :draft-id="preview.draft.id" :draft-hash="preview.draft_sha256" :as-of="draftEvaluationDate"
+              :topic="preview.previous.topic"
               :initial-product="preview.previous.product || 'cream'" :initial-channel="preview.previous.channel || 'web'"
               :products="products" :channels="channels" :request="request" :perform="perform" :busy="busy" />
             <section v-if="boundaryReview" class="evidence" aria-label="关键日期试跑">
