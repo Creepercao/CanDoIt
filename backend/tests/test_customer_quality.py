@@ -6,6 +6,27 @@ from backend import customer_quality
 from backend.customer_service import RULES
 
 
+def test_draft_conversation_replay_carries_context_and_uses_only_local_rules(monkeypatch):
+    def local_only(query, *, model_name):
+        assert model_name == ""
+        return "unknown", "rules"
+
+    monkeypatch.setattr(customer_quality, "classify", local_only)
+    result = customer_quality.replay_draft_conversation(
+        RULES, RULES, ["什么时候发货？", "DEMO-2001", "DEMO-1002"],
+        buyer="a", product="cleanser", channel="web",
+    )
+    for side in ("current", "proposed"):
+        first, foreign, own = [turn[side] for turn in result["turns"]]
+        assert first["kind"] == "clarify"
+        assert foreign["kind"] == "unavailable" and "order" not in foreign
+        assert own["kind"] == "order" and own["order"]["id"] == "DEMO-1002"
+    alone = customer_quality.replay_draft_conversation(
+        RULES, RULES, ["那能退吗？"], buyer="a", product="cream", channel="live",
+    )
+    assert alone["turns"][0]["proposed"]["citation"]["rule_id"] == "returns-live"
+
+
 def test_draft_boundary_dates_group_adjacent_checkpoints_and_handle_open_end():
     assert customer_quality.draft_boundary_dates("2026-12-01", "2026-11-24", "2026-11-24", "2026-11-25") == [
         (date(2026, 11, 23), ["before_start"]),

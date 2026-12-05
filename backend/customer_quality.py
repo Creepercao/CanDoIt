@@ -134,6 +134,23 @@ def compare_draft_quality(current, proposed, *, as_of=DEMO_DATE):
             "current_catalog_sha256": before["catalog_sha256"], "proposed_catalog_sha256": after["catalog_sha256"]}
 
 
+def replay_draft_conversation(current, proposed, questions, *, buyer, product, channel, as_of=DEMO_DATE):
+    """Replay matching turns with independent state for the two rule catalogs."""
+    def replay(rules):
+        state = {}
+        replies = []
+        for question in questions:
+            reply, state = offline_turn(buyer, question, product, channel, state, rules, {}, as_of=as_of)
+            replies.append(reply)
+        return replies
+
+    current_replies, proposed_replies = replay(current), replay(proposed)
+    turns = [{"query": question, "current": before, "proposed": after}
+             for question, before, after in zip(questions, current_replies, proposed_replies, strict=True)]
+    return {"evaluation_date": as_of.isoformat(), "buyer": buyer, "product": product, "channel": channel,
+            "turns": turns}
+
+
 def _evaluate(cases, rules, turn, as_of):
     results, rankings = [], []
     for identifier, category, buyer, queries, checks in cases:
