@@ -2,6 +2,7 @@
 import { computed, nextTick, onMounted, ref } from 'vue'
 import SupportRuleChanges from './SupportRuleChanges.vue'
 import SupportDraftHistory from './SupportDraftHistory.vue'
+import SupportDraftReplay from './SupportDraftReplay.vue'
 import { createSupportRequestId, customerServiceRequest } from '../api/index.js'
 
 const staffKey = 'candoit-support-staff'
@@ -533,6 +534,10 @@ function timeLabel(value) {
             <SupportDraftHistory :key="JSON.stringify([preview.draft.id, preview.draft_sha256, preview.state])"
               :draft-id="preview.draft.id" :draft-hash="preview.draft_sha256" :published-id="preview.draft.published_id"
               :request="request" :perform="perform" :format-time="timeLabel" :busy="busy" @reuse-body="reuseDraftBody" />
+            <SupportDraftReplay v-if="preview.impact?.publishable" :key="`replay-${preview.draft_sha256}`"
+              :draft-id="preview.draft.id" :draft-hash="preview.draft_sha256" :as-of="draftEvaluationDate"
+              :initial-product="preview.previous.product || 'cream'" :initial-channel="preview.previous.channel || 'web'"
+              :products="products" :channels="channels" :request="request" :perform="perform" :busy="busy" />
             <section v-if="boundaryReview" class="evidence" aria-label="关键日期试跑">
               <p role="status">已试跑 {{ boundaryReview.checks.length }} 个关键日期</p>
               <p class="hint">发布时会核验并归档这次试跑结果。</p>
