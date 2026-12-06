@@ -14,12 +14,16 @@ const props = defineProps({
   perform: { type: Function, required: true },
   busy: Boolean,
 })
+const emit = defineEmits(['select-date'])
 
 const buyer = ref('a')
 const product = ref(props.initialProduct)
 const channel = ref(props.initialChannel)
 const questions = ref('')
 const result = ref(null)
+const scenarioName = ref('')
+const savedScenarios = ref(null)
+const scenarioPath = `/rules/drafts/${props.draftId}/quality/scenarios`
 const changeLabels = { unchanged: '无变化', citation: '仅引用变化', reply: '回复变化' }
 const replyLabels = {
   policy: '规则答复', order: '订单查询', gift_review: '赠品核实',
@@ -33,21 +37,47 @@ const ruleQuestions = {
 const demoOrder = computed(() => buyer.value === 'a' ? 'DEMO-1001' : 'DEMO-2001')
 const turns = computed(() => questions.value.split(/\r?\n/).map(line => line.trim()).filter(Boolean))
 const invalid = computed(() => turns.value.length > 6 || turns.value.some(question => question.length > 1000))
+const canSubmit = computed(() => !props.busy && props.asOf && turns.value.length && !invalid.value)
 
 watch([questions, buyer, product, channel, () => props.asOf], () => { result.value = null })
 
 async function replay() {
   await props.perform(async () => {
     result.value = null
-    result.value = await props.request(`/rules/drafts/${props.draftId}/quality/replay`, 'post', {
-      draft_sha256: props.draftHash,
-      as_of: props.asOf,
-      buyer: buyer.value,
-      product: product.value,
-      channel: channel.value,
-      questions: turns.value,
-    })
+    result.value = await props.request(`/rules/drafts/${props.draftId}/quality/replay`, 'post', replayInput())
   })
+}
+
+function replayInput() {
+  return {
+    draft_sha256: props.draftHash,
+    as_of: props.asOf,
+    buyer: buyer.value,
+    product: product.value,
+    channel: channel.value,
+    questions: turns.value,
+  }
+}
+
+async function loadScenarios() {
+  await props.perform(async () => { savedScenarios.value = await props.request(scenarioPath) })
+}
+
+async function saveScenario() {
+  await props.perform(async () => {
+    const saved = await props.request(scenarioPath, 'post', { ...replayInput(), name: scenarioName.value.trim() })
+    if (savedScenarios.value) savedScenarios.value = [saved, ...savedScenarios.value]
+    else savedScenarios.value = await props.request(scenarioPath)
+    scenarioName.value = ''
+  })
+}
+
+function loadScenario(scenario) {
+  buyer.value = scenario.buyer
+  product.value = scenario.product
+  channel.value = scenario.channel
+  questions.value = scenario.questions.join('\n')
+  emit('select-date', scenario.as_of)
 }
 </script>
 
@@ -73,8 +103,22 @@ async function replay() {
       </label>
       <p v-if="invalid" class="validation" role="status">请限制在 6 轮以内，每轮最多 1000 字。</p>
       <p class="meta">试跑日期 {{ asOf || '请先选择试跑日期' }}</p>
-      <button type="submit" :disabled="busy || !asOf || !turns.length || invalid">试跑自定义对话</button>
+      <button type="submit" :disabled="!canSubmit">试跑自定义对话</button>
     </form>
+    <section class="scenarios" aria-label="已保存试跑场景">
+      <form @submit.prevent="saveScenario">
+        <label>场景名称<input v-model="scenarioName" maxlength="80" :disabled="busy" required /></label>
+        <button :disabled="!canSubmit || !scenarioName.trim()">保存当前场景</button>
+      </form>
+      <button type="button" :disabled="busy" @click="loadScenarios">{{ savedScenarios ? '刷新场景' : '查看已保存场景' }}</button>
+      <p v-if="savedScenarios && !savedScenarios.length" class="meta" role="status">暂无已保存场景。</p>
+      <ul v-if="savedScenarios?.length">
+        <li v-for="scenario in savedScenarios" :key="scenario.id">
+          <p><strong>{{ scenario.name }}</strong> <span class="meta">{{ scenario.as_of }} · {{ scenario.questions.length }} 轮</span></p>
+          <button type="button" :disabled="busy" @click="loadScenario(scenario)">载入问句和条件</button>
+        </li>
+      </ul>
+    </section>
     <section v-if="result" class="results" aria-label="自定义对话结果">
       <p role="status">{{ result.evaluation_date }} 试跑 {{ result.turns.length }} 轮，{{ result.changed_turns }} 轮有变化。</p>
       <p v-if="result.new_handoffs" class="validation">草稿新增转人工 {{ result.new_handoffs }} 轮。</p>
@@ -105,7 +149,9 @@ summary { cursor: pointer; }
 form { display: grid; gap: .5rem; margin: .5rem 0; }
 .scope { display: flex; flex-wrap: wrap; gap: .45rem; }
 label { display: grid; gap: .2rem; color: var(--muted); font-size: .85rem; }
-button, select, textarea { border: 1px solid var(--line); border-radius: .35rem; padding: .42rem .6rem; }
+button, select, textarea, input { border: 1px solid var(--line); border-radius: .35rem; padding: .42rem .6rem; min-width: 0; }
+.scenarios { border-top: 1px solid var(--line); margin-top: .65rem; padding-top: .35rem; }
+.scenarios li { border-bottom: 1px solid var(--line); margin-top: .4rem; padding-bottom: .45rem; }
 textarea { min-width: 0; resize: vertical; }
 button { color: var(--teal); justify-self: start; }
 button:disabled { opacity: .55; }

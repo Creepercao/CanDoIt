@@ -538,7 +538,8 @@ function timeLabel(value) {
               :draft-id="preview.draft.id" :draft-hash="preview.draft_sha256" :as-of="draftEvaluationDate"
               :topic="preview.previous.topic"
               :initial-product="preview.previous.product || 'cream'" :initial-channel="preview.previous.channel || 'web'"
-              :products="products" :channels="channels" :request="request" :perform="perform" :busy="busy" />
+              :products="products" :channels="channels" :request="request" :perform="perform" :busy="busy"
+              @select-date="selectDraftDate" />
             <section v-if="boundaryReview" class="evidence" aria-label="关键日期试跑">
               <p role="status">已试跑 {{ boundaryReview.checks.length }} 个关键日期</p>
               <p class="hint">发布时会核验并归档这次试跑结果。</p>
