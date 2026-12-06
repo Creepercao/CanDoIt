@@ -79,6 +79,14 @@ function loadScenario(scenario) {
   questions.value = scenario.questions.join('\n')
   emit('select-date', scenario.as_of)
 }
+
+async function replayScenario(scenario) {
+  await props.perform(async () => {
+    loadScenario(scenario)
+    result.value = null
+    result.value = await props.request(`${scenarioPath}/${scenario.id}/replay`, 'post', { draft_sha256: props.draftHash })
+  })
+}
 </script>
 
 <template>
@@ -115,11 +123,18 @@ function loadScenario(scenario) {
       <ul v-if="savedScenarios?.length">
         <li v-for="scenario in savedScenarios" :key="scenario.id">
           <p><strong>{{ scenario.name }}</strong> <span class="meta">{{ scenario.as_of }} · {{ scenario.questions.length }} 轮</span></p>
-          <button type="button" :disabled="busy" @click="loadScenario(scenario)">载入问句和条件</button>
+          <p class="meta">顾客 {{ scenario.buyer.toUpperCase() }} · {{ products[scenario.product] }} · {{ channels[scenario.channel] }}
+            <span v-if="scenario.saved_draft_sha256 !== draftHash"> · 草稿已修订</span>
+          </p>
+          <div class="scope">
+            <button type="button" :disabled="busy" @click="loadScenario(scenario)">载入问句和条件</button>
+            <button type="button" :disabled="busy || Boolean(scenario.archived_at)" @click="replayScenario(scenario)">复测试跑场景</button>
+          </div>
         </li>
       </ul>
     </section>
     <section v-if="result" class="results" aria-label="自定义对话结果">
+      <p v-if="result.scenario" class="meta">场景 {{ result.scenario.name }}</p>
       <p role="status">{{ result.evaluation_date }} 试跑 {{ result.turns.length }} 轮，{{ result.changed_turns }} 轮有变化。</p>
       <p v-if="result.new_handoffs" class="validation">草稿新增转人工 {{ result.new_handoffs }} 轮。</p>
       <ol>
