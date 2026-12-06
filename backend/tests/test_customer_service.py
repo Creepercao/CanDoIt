@@ -793,6 +793,31 @@ def test_scheduled_draft_quality_checks_at_start_and_exclusive_end(api):
     assert expired["changes"] == []
 
 
+def test_staff_can_save_named_scenarios_scoped_to_one_draft(api):
+    operator = staff_session(api)
+    root = PREFIX + "/staff/rules/drafts"
+    model = {"base_rule_id": "gift-live", "starts_at": "2026-11-24", "body": "满赠规则草案。"}
+    draft = api.post(root, headers=operator, json=model).json()
+    draft_url = f"{root}/{draft['draft']['id']}"
+    path = draft_url + "/quality/scenarios"
+    payload = {"name": " 直播间活动 ", "draft_sha256": draft["draft_sha256"], "as_of": "2026-11-24",
+               "buyer": "b", "channel": "live", "product": "cream", "questions": ["当前活动有什么赠品？"]}
+    assert api.get(path).status_code == 401
+    assert api.post(path, json=payload).status_code == 401
+    assert api.post(path, headers=operator, json={**payload, "name": " "}).status_code == 422
+    assert api.post(path, headers=operator, json={**payload, "draft_sha256": "0" * 64}).status_code == 409
+    response = api.post(path, headers=operator, json=payload)
+    assert response.status_code == 201
+    saved = response.json()
+    assert saved["name"] == "直播间活动" and saved["questions"] == payload["questions"]
+    assert saved["as_of"] == payload["as_of"] and saved["saved_draft_sha256"] == draft["draft_sha256"]
+    assert api.post(path, headers=operator, json=payload).status_code == 409
+    assert api.get(path, headers=staff_session(api)).json() == [saved]
+    assert api.get(draft_url, headers=operator).json() == draft
+    other = api.post(root, headers=operator, json=model).json()["draft"]["id"]
+    assert api.get(f"{root}/{other}/quality/scenarios", headers=operator).json() == []
+
+
 def test_staff_can_replay_custom_turns_without_writing_draft_or_transcripts(api):
     buyer, _ = session(api)
     operator = staff_session(api)

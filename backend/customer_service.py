@@ -330,6 +330,11 @@ class SupportStore:
                 );
                 CREATE INDEX IF NOT EXISTS support_rule_draft_history_draft
                     ON support_rule_draft_history(draft_id, id);
+                CREATE TABLE IF NOT EXISTS support_rule_draft_scenarios (
+                    id TEXT PRIMARY KEY, draft_id TEXT NOT NULL REFERENCES support_rule_drafts(id),
+                    name TEXT NOT NULL, settings TEXT NOT NULL, saved_at TEXT NOT NULL,
+                    saved_draft_sha256 TEXT NOT NULL, UNIQUE (draft_id, name)
+                );
                 CREATE INDEX IF NOT EXISTS support_rule_drafts_published ON support_rule_drafts(published_id);
                 CREATE TABLE IF NOT EXISTS support_rule_publications (
                     version_id TEXT PRIMARY KEY REFERENCES support_rule_versions(id),
@@ -959,15 +964,53 @@ class SupportStore:
             content.append(draft["lifecycle_revision"])
         return hashlib.sha256(json.dumps(content, ensure_ascii=False).encode("utf-8")).hexdigest()
 
+    @classmethod
+    def _draft_for_replay(cls, db, draft_id):
+        draft = cls._rule_drafts(db, draft_id).fetchone()
+        if draft is None:
+            raise LookupError("找不到该规则草稿。")
+        cls._require_unarchived(draft)
+        if draft["published_id"]:
+            raise ValueError("该草稿已发布，无法试算发布前影响。")
+        return draft
+
+    @staticmethod
+    def _draft_scenario(row):
+        data = dict(row)
+        return {**json.loads(data.pop("settings")), **data}
+
+    def draft_scenarios(self, draft_id):
+        with self.connect() as db:
+            db.execute("BEGIN")
+            if self._rule_drafts(db, draft_id).fetchone() is None:
+                raise LookupError("找不到该规则草稿。")
+            rows = db.execute("""
+                SELECT * FROM support_rule_draft_scenarios WHERE draft_id = ? ORDER BY rowid DESC
+            """, (draft_id,))
+            return [self._draft_scenario(row) for row in rows]
+
+    def save_draft_scenario(self, draft_id, reviewed_hash, name, settings):
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            draft = self._draft_for_replay(db, draft_id)
+            if self._draft_hash(draft) != reviewed_hash:
+                raise ValueError("草稿已更新，请重新打开后保存场景。")
+            self._validate_rule_change(self._rules(db), draft["base_rule_id"], draft["starts_at"], draft["ends_at"])
+            scenario_id = uuid4().hex
+            saved_at = datetime.now(timezone.utc).isoformat()
+            cursor = db.execute("""
+                INSERT INTO support_rule_draft_scenarios (id, draft_id, name, settings, saved_at, saved_draft_sha256)
+                VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(draft_id, name) DO NOTHING
+            """, (scenario_id, draft_id, name, json.dumps(settings, ensure_ascii=False), saved_at, reviewed_hash))
+            if not cursor.rowcount:
+                raise ValueError("此草稿已有同名场景，请更换名称。")
+            return {**settings, "id": scenario_id, "draft_id": draft_id, "name": name,
+                    "saved_at": saved_at, "saved_draft_sha256": reviewed_hash}
+
     def draft_quality_catalogs(self, draft_id):
         with self.connect() as db:
             db.execute("BEGIN")
-            draft = self._rule_drafts(db, draft_id).fetchone()
-            if draft is None:
-                raise LookupError("找不到该规则草稿。")
-            self._require_unarchived(draft)
-            if draft["published_id"]:
-                raise ValueError("该草稿已发布，无法试算发布前影响。")
+            draft = self._draft_for_replay(db, draft_id)
             return self._draft_quality_snapshot(self._rules(db), draft)
 
     @classmethod

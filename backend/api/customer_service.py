@@ -93,6 +93,10 @@ class DraftConversation(BaseModel):
     questions: Annotated[list[Text], Field(min_length=1, max_length=6)]
 
 
+class SaveDraftScenario(DraftConversation):
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
+
+
 def get_store():
     return SupportStore(Path(__file__).resolve().parents[2] / "temp" / "customer-service.sqlite")
 
@@ -385,6 +389,25 @@ def replay_draft(draft_id: UUID, request: DraftConversation, staff: Staff):
         channel=request.channel, as_of=request.as_of,
     )
     return {**result, "draft_sha256": draft_hash}
+
+
+@router.get("/staff/rules/drafts/{draft_id}/quality/scenarios")
+def draft_scenarios(draft_id: UUID, staff: Staff):
+    try:
+        return staff.store.draft_scenarios(draft_id.hex)
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+
+
+@router.post("/staff/rules/drafts/{draft_id}/quality/scenarios", status_code=201)
+def save_draft_scenario(draft_id: UUID, request: SaveDraftScenario, staff: Staff):
+    settings = request.model_dump(mode="json", exclude={"draft_sha256", "name"})
+    try:
+        return staff.store.save_draft_scenario(draft_id.hex, request.draft_sha256, request.name, settings)
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
 
 
 @router.get("/staff/rules/drafts/{draft_id}/quality/boundaries/report")
