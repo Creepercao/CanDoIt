@@ -979,6 +979,14 @@ class SupportStore:
         data = dict(row)
         return {**json.loads(data.pop("settings")), **data}
 
+    @classmethod
+    def _get_draft_scenario(cls, db, draft_id, scenario_id):
+        row = db.execute("SELECT * FROM support_rule_draft_scenarios WHERE draft_id = ? AND id = ?",
+                         (draft_id, scenario_id)).fetchone()
+        if row is None:
+            raise LookupError("找不到该草稿的试跑场景。")
+        return cls._draft_scenario(row)
+
     def draft_scenarios(self, draft_id):
         with self.connect() as db:
             db.execute("BEGIN")
@@ -1006,6 +1014,13 @@ class SupportStore:
                 raise ValueError("此草稿已有同名场景，请更换名称。")
             return {**settings, "id": scenario_id, "draft_id": draft_id, "name": name,
                     "saved_at": saved_at, "saved_draft_sha256": reviewed_hash}
+
+    def draft_scenario_replay(self, draft_id, scenario_id):
+        with self.connect() as db:
+            db.execute("BEGIN")
+            draft = self._draft_for_replay(db, draft_id)
+            scenario = self._get_draft_scenario(db, draft_id, scenario_id)
+            return scenario, self._draft_quality_snapshot(self._rules(db), draft)
 
     def draft_quality_catalogs(self, draft_id):
         with self.connect() as db:

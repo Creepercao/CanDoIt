@@ -97,6 +97,10 @@ class SaveDraftScenario(DraftConversation):
     name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
 
 
+class ReplayDraftScenario(BaseModel):
+    draft_sha256: DraftHash
+
+
 def get_store():
     return SupportStore(Path(__file__).resolve().parents[2] / "temp" / "customer-service.sqlite")
 
@@ -381,7 +385,11 @@ def preview_draft_boundaries(draft_id: UUID, staff: Staff):
 
 @router.post("/staff/rules/drafts/{draft_id}/quality/replay")
 def replay_draft(draft_id: UUID, request: DraftConversation, staff: Staff):
-    current, proposed, draft_hash, _ = draft_quality_snapshot(draft_id, staff)
+    return run_draft_replay(request, draft_quality_snapshot(draft_id, staff))
+
+
+def run_draft_replay(request, snapshot):
+    current, proposed, draft_hash, _ = snapshot
     if draft_hash != request.draft_sha256:
         raise HTTPException(409, "草稿已更新，请重新打开后试跑。")
     result = replay_draft_conversation(
@@ -408,6 +416,19 @@ def save_draft_scenario(draft_id: UUID, request: SaveDraftScenario, staff: Staff
         raise HTTPException(404, str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from exc
+
+
+@router.post("/staff/rules/drafts/{draft_id}/quality/scenarios/{scenario_id}/replay")
+def replay_draft_scenario(draft_id: UUID, scenario_id: UUID, request: ReplayDraftScenario, staff: Staff):
+    try:
+        scenario, snapshot = staff.store.draft_scenario_replay(draft_id.hex, scenario_id.hex)
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    replay = DraftConversation.model_validate({**scenario, "draft_sha256": request.draft_sha256})
+    return {**run_draft_replay(replay, snapshot),
+            "scenario": {key: scenario[key] for key in ("id", "name", "saved_draft_sha256")}}
 
 
 @router.get("/staff/rules/drafts/{draft_id}/quality/boundaries/report")

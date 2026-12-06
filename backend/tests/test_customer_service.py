@@ -818,6 +818,37 @@ def test_staff_can_save_named_scenarios_scoped_to_one_draft(api):
     assert api.get(f"{root}/{other}/quality/scenarios", headers=operator).json() == []
 
 
+def test_saved_scenario_replays_new_draft_content_with_original_context(api):
+    operator = staff_session(api)
+    root = PREFIX + "/staff/rules/drafts"
+    model = {"base_rule_id": "gift-live", "starts_at": "2026-11-24", "body": "满 599 元赠旅行装。"}
+    draft = api.post(root, headers=operator, json=model).json()
+    draft_url = f"{root}/{draft['draft']['id']}"
+    path = draft_url + "/quality/scenarios"
+    payload = {"name": "复测直播", "draft_sha256": draft["draft_sha256"], "as_of": "2026-11-25",
+               "buyer": "b", "channel": "live", "product": "cream", "questions": ["当前活动有什么赠品？"]}
+    saved = api.post(path, headers=operator, json=payload).json()
+    updated = api.patch(draft_url, headers=operator, json={
+        **model, "body": "满 699 元赠旅行装。", "draft_sha256": draft["draft_sha256"],
+    }).json()
+    replay_path = f"{path}/{saved['id']}/replay"
+    assert api.post(replay_path, headers=operator, json={"draft_sha256": draft["draft_sha256"]}).status_code == 409
+    request = {"draft_sha256": updated["draft_sha256"]}
+    response = api.post(replay_path, headers=operator, json=request)
+    assert response.status_code == 200 and response.headers["Cache-Control"] == "no-store"
+    result = response.json()
+    assert result["scenario"] == {key: saved[key] for key in ("id", "name", "saved_draft_sha256")}
+    assert result["evaluation_date"] == "2026-11-25" and result["draft_sha256"] == updated["draft_sha256"]
+    assert result["buyer"] == "b" and result["channel"] == "live"
+    turn = result["turns"][0]
+    assert turn["query"] == payload["questions"][0]
+    assert "499" in turn["current"]["text"] and "699" in turn["proposed"]["text"]
+    other = api.post(root, headers=operator, json=model).json()["draft"]["id"]
+    assert api.post(f"{root}/{other}/quality/scenarios/{saved['id']}/replay",
+                    headers=operator, json=request).status_code == 404
+    assert api.get(path, headers=operator).json() == [saved]
+
+
 def test_staff_can_replay_custom_turns_without_writing_draft_or_transcripts(api):
     buyer, _ = session(api)
     operator = staff_session(api)
