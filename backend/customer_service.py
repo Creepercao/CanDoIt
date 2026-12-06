@@ -335,6 +335,10 @@ class SupportStore:
                     name TEXT NOT NULL, settings TEXT NOT NULL, saved_at TEXT NOT NULL,
                     saved_draft_sha256 TEXT NOT NULL, UNIQUE (draft_id, name)
                 );
+                CREATE TABLE IF NOT EXISTS support_rule_draft_scenario_archives (
+                    scenario_id TEXT PRIMARY KEY REFERENCES support_rule_draft_scenarios(id),
+                    archived_at TEXT NOT NULL
+                );
                 CREATE INDEX IF NOT EXISTS support_rule_drafts_published ON support_rule_drafts(published_id);
                 CREATE TABLE IF NOT EXISTS support_rule_publications (
                     version_id TEXT PRIMARY KEY REFERENCES support_rule_versions(id),
@@ -979,10 +983,20 @@ class SupportStore:
         data = dict(row)
         return {**json.loads(data.pop("settings")), **data}
 
+    @staticmethod
+    def _draft_scenario_rows(db, draft_id, scenario_id=None):
+        query = """
+            SELECT s.*, a.archived_at FROM support_rule_draft_scenarios s
+            LEFT JOIN support_rule_draft_scenario_archives a ON a.scenario_id = s.id
+            WHERE s.draft_id = ?
+        """
+        if scenario_id is None:
+            return db.execute(query + " ORDER BY s.rowid DESC", (draft_id,))
+        return db.execute(query + " AND s.id = ?", (draft_id, scenario_id))
+
     @classmethod
     def _get_draft_scenario(cls, db, draft_id, scenario_id):
-        row = db.execute("SELECT * FROM support_rule_draft_scenarios WHERE draft_id = ? AND id = ?",
-                         (draft_id, scenario_id)).fetchone()
+        row = cls._draft_scenario_rows(db, draft_id, scenario_id).fetchone()
         if row is None:
             raise LookupError("找不到该草稿的试跑场景。")
         return cls._draft_scenario(row)
@@ -992,10 +1006,7 @@ class SupportStore:
             db.execute("BEGIN")
             if self._rule_drafts(db, draft_id).fetchone() is None:
                 raise LookupError("找不到该规则草稿。")
-            rows = db.execute("""
-                SELECT * FROM support_rule_draft_scenarios WHERE draft_id = ? ORDER BY rowid DESC
-            """, (draft_id,))
-            return [self._draft_scenario(row) for row in rows]
+            return [self._draft_scenario(row) for row in self._draft_scenario_rows(db, draft_id)]
 
     def save_draft_scenario(self, draft_id, reviewed_hash, name, settings):
         with self.connect() as db:
@@ -1012,14 +1023,29 @@ class SupportStore:
             """, (scenario_id, draft_id, name, json.dumps(settings, ensure_ascii=False), saved_at, reviewed_hash))
             if not cursor.rowcount:
                 raise ValueError("此草稿已有同名场景，请更换名称。")
-            return {**settings, "id": scenario_id, "draft_id": draft_id, "name": name,
-                    "saved_at": saved_at, "saved_draft_sha256": reviewed_hash}
+            return self._get_draft_scenario(db, draft_id, scenario_id)
+
+    def set_draft_scenario_archived(self, draft_id, scenario_id, archived):
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            self._draft_for_replay(db, draft_id)
+            self._get_draft_scenario(db, draft_id, scenario_id)
+            if archived:
+                db.execute("""
+                    INSERT INTO support_rule_draft_scenario_archives (scenario_id, archived_at)
+                    VALUES (?, ?) ON CONFLICT(scenario_id) DO NOTHING
+                """, (scenario_id, datetime.now(timezone.utc).isoformat()))
+            else:
+                db.execute("DELETE FROM support_rule_draft_scenario_archives WHERE scenario_id = ?", (scenario_id,))
+            return self._get_draft_scenario(db, draft_id, scenario_id)
 
     def draft_scenario_replay(self, draft_id, scenario_id):
         with self.connect() as db:
             db.execute("BEGIN")
             draft = self._draft_for_replay(db, draft_id)
             scenario = self._get_draft_scenario(db, draft_id, scenario_id)
+            if scenario["archived_at"]:
+                raise ValueError("试跑场景已归档，请恢复后再复测。")
             return scenario, self._draft_quality_snapshot(self._rules(db), draft)
 
     def draft_quality_catalogs(self, draft_id):

@@ -847,6 +847,16 @@ def test_saved_scenario_replays_new_draft_content_with_original_context(api):
     assert api.post(f"{root}/{other}/quality/scenarios/{saved['id']}/replay",
                     headers=operator, json=request).status_code == 404
     assert api.get(path, headers=operator).json() == [saved]
+    archive = f"{path}/{saved['id']}/archive"
+    assert api.patch(archive, json={"archived": True}).status_code == 401
+    assert api.patch(f"{root}/{other}/quality/scenarios/{saved['id']}/archive",
+                     headers=operator, json={"archived": True}).status_code == 404
+    archived = api.patch(archive, headers=operator, json={"archived": True}).json()
+    assert archived["archived_at"] and api.get(path, headers=operator).json() == [archived]
+    assert api.patch(archive, headers=operator, json={"archived": True}).json() == archived
+    assert api.post(replay_path, headers=operator, json=request).status_code == 409
+    assert api.patch(archive, headers=operator, json={"archived": False}).json() == saved
+    assert api.post(replay_path, headers=operator, json=request).json() == result
 
 
 def test_staff_can_replay_custom_turns_without_writing_draft_or_transcripts(api):

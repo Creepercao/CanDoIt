@@ -101,6 +101,10 @@ class ReplayDraftScenario(BaseModel):
     draft_sha256: DraftHash
 
 
+class ArchiveDraftScenario(BaseModel):
+    archived: bool
+
+
 def get_store():
     return SupportStore(Path(__file__).resolve().parents[2] / "temp" / "customer-service.sqlite")
 
@@ -429,6 +433,16 @@ def replay_draft_scenario(draft_id: UUID, scenario_id: UUID, request: ReplayDraf
     replay = DraftConversation.model_validate({**scenario, "draft_sha256": request.draft_sha256})
     return {**run_draft_replay(replay, snapshot),
             "scenario": {key: scenario[key] for key in ("id", "name", "saved_draft_sha256")}}
+
+
+@router.patch("/staff/rules/drafts/{draft_id}/quality/scenarios/{scenario_id}/archive")
+def archive_draft_scenario(draft_id: UUID, scenario_id: UUID, request: ArchiveDraftScenario, staff: Staff):
+    try:
+        return staff.store.set_draft_scenario_archived(draft_id.hex, scenario_id.hex, request.archived)
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
 
 
 @router.get("/staff/rules/drafts/{draft_id}/quality/boundaries/report")
