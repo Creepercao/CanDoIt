@@ -1,5 +1,6 @@
 """Render saved customer-service regression evidence for sharing."""
 
+from backend.customer_service import CHANNELS, PRODUCTS
 from backend.tools.retrieval_report import _cell, _table
 
 
@@ -8,6 +9,34 @@ CHECK_LABELS = {
     "excerpt": "引用原文", "order_id": "订单号", "status": "售后状态", "first_kind": "第一轮处理",
     "private_data": "订单隔离", "checks": "待核实项",
 }
+
+
+REPLAY_CHANGES = {"unchanged": "无变化", "citation": "仅引用变化", "reply": "回复变化"}
+
+
+def render_scenario_batch_report(report):
+    results = report["results"]
+    lines = ["# 客服场景批量复测报告", "",
+             *_table(["场景数", "有变化场景", "有变化轮次", "新增转人工"], [
+                 (len(results), report["changed_scenarios"], report["changed_turns"], report["new_handoffs"]),
+             ]),
+             *_table(["草稿指纹", "批量结果指纹"], [(report["draft_sha256"], report["batch_sha256"])])]
+    for result in results:
+        lines += [f"## {_cell(result['scenario']['name'])}", "",
+                  *_table(["模拟日期", "顾客", "商品", "渠道"], [
+                      (result["evaluation_date"], result["buyer"].upper(),
+                       PRODUCTS[result["product"]], CHANNELS[result["channel"]]),
+                  ])]
+        rows = []
+        for turn in result["turns"]:
+            change = "新增转人工" if turn["new_handoff"] else REPLAY_CHANGES[turn["change"]]
+            for side, label in (("current", "现行"), ("proposed", "草稿")):
+                reply = turn[side]
+                citation = reply.get("citation") or {}
+                rows.append((turn["query"], label, reply["text"], citation.get("rule_id"),
+                             citation.get("effective_date"), change))
+        lines += _table(["问题", "目录", "回复", "引用版本", "引用核对日期", "变化"], rows)
+    return "\n".join(lines).rstrip() + "\n"
 
 
 def render_boundary_report(report):

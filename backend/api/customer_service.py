@@ -1,5 +1,7 @@
 """API for CanDoIt's local e-commerce demo."""
 
+import hashlib
+import json
 from dataclasses import dataclass
 from datetime import date
 from functools import partial
@@ -11,7 +13,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Path as ApiPath, 
 from pydantic import BaseModel, Field, StringConstraints, field_validator
 
 from backend.customer_quality import compare_draft_quality, replay_draft_conversation, review_draft_boundaries, run_quality
-from backend.customer_quality_report import render_boundary_report, render_quality_report
+from backend.customer_quality_report import render_boundary_report, render_quality_report, render_scenario_batch_report
 from backend.customer_service import CHANNELS, DEMO_DATE, ORDERS, PRODUCTS, SupportStore, visible_order
 
 router = APIRouter(prefix="/customer-service", tags=["customer-service"])
@@ -110,6 +112,10 @@ class ReplayDraftScenarios(ReplayDraftScenario):
         if len(value) != len(set(value)):
             raise ValueError("请选择不同的试跑场景。")
         return value
+
+
+class ExportDraftScenarioBatch(ReplayDraftScenarios):
+    batch_sha256: DraftHash
 
 
 class ArchiveDraftScenario(BaseModel):
@@ -458,10 +464,20 @@ def replay_draft_scenario(draft_id: UUID, scenario_id: UUID, request: ReplayDraf
 def replay_draft_scenarios(draft_id: UUID, request: ReplayDraftScenarios, staff: Staff):
     scenarios, snapshot = scenario_replay_snapshot(draft_id, request.scenario_ids, staff)
     results = [run_saved_replay(scenario, snapshot, request.draft_sha256) for scenario in scenarios]
-    return {"draft_sha256": snapshot[2], "results": results,
-            "changed_scenarios": sum(result["changed_turns"] > 0 for result in results),
-            "changed_turns": sum(result["changed_turns"] for result in results),
-            "new_handoffs": sum(result["new_handoffs"] for result in results)}
+    report = {"draft_sha256": snapshot[2], "results": results,
+              "changed_scenarios": sum(result["changed_turns"] > 0 for result in results),
+              "changed_turns": sum(result["changed_turns"] for result in results),
+              "new_handoffs": sum(result["new_handoffs"] for result in results)}
+    encoded = json.dumps([snapshot[0], snapshot[1], report], ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return {**report, "batch_sha256": hashlib.sha256(encoded.encode("utf-8")).hexdigest()}
+
+
+@router.post("/staff/rules/drafts/{draft_id}/quality/scenarios/batch/report")
+def export_draft_scenario_batch(draft_id: UUID, request: ExportDraftScenarioBatch, staff: Staff):
+    report = replay_draft_scenarios(draft_id, request, staff)
+    if report["batch_sha256"] != request.batch_sha256:
+        raise HTTPException(409, "规则或批量结果已更新，请重新复测后下载。")
+    return markdown_download(render_scenario_batch_report(report), f"customer-scenarios-{draft_id.hex}.md")
 
 
 @router.patch("/staff/rules/drafts/{draft_id}/quality/scenarios/{scenario_id}/archive")

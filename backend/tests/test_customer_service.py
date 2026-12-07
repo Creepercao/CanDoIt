@@ -874,7 +874,7 @@ def test_batch_replay_preserves_order_and_each_saved_date(api):
     draft = api.post(root, headers=operator, json=model).json()
     path = f"{root}/{draft['draft']['id']}/quality/scenarios"
     options = {"draft_sha256": draft["draft_sha256"], "questions": ["当前活动有什么赠品？"]}
-    active = api.post(path, headers=operator, json={**options, "name": "生效", "as_of": "2026-11-24"}).json()
+    active = api.post(path, headers=operator, json={**options, "name": "活动 | 生效", "as_of": "2026-11-24"}).json()
     expired = api.post(path, headers=operator, json={**options, "name": "失效", "as_of": "2026-11-26"}).json()
     payload = {"draft_sha256": draft["draft_sha256"], "scenario_ids": [expired["id"], active["id"]]}
     assert api.post(path + "/batch", json=payload).status_code == 401
@@ -891,9 +891,26 @@ def test_batch_replay_preserves_order_and_each_saved_date(api):
     first, second = report["results"]
     assert first["evaluation_date"] == "2026-11-26" and first["turns"][0]["proposed"]["kind"] == "handoff"
     assert second["evaluation_date"] == "2026-11-24" and "699" in second["turns"][0]["proposed"]["text"]
+    export = {**payload, "batch_sha256": report["batch_sha256"]}
+    download_path = path + "/batch/report"
+    assert api.post(download_path, json=export).status_code == 401
+    download = api.post(download_path, headers=operator, json=export)
+    assert download.status_code == 200 and download.headers["Cache-Control"] == "no-store"
+    assert "text/markdown" in download.headers["content-type"] and "customer-scenarios-" in download.headers["content-disposition"]
+    assert "活动 &#124; 生效" in download.text and "新增转人工" in download.text and "699" in download.text
+    assert report["batch_sha256"] in download.text
+    assert api.post(download_path, headers=operator, json={
+        **export, "scenario_ids": list(reversed(payload["scenario_ids"])),
+    }).status_code == 409
     assert api.get(PREFIX + "/staff/quality", headers=operator).json() == []
-    other = api.post(root, headers=operator, json=model).json()["draft"]["id"]
-    assert api.post(f"{root}/{other}/quality/scenarios/batch", headers=operator, json=payload).status_code == 404
+    other = api.post(root, headers=operator, json={**model, "base_rule_id": "gift-live"}).json()
+    other_path = f"{root}/{other['draft']['id']}"
+    assert api.post(other_path + "/quality/scenarios/batch", headers=operator, json=payload).status_code == 404
+    assert api.post(other_path + "/publish", headers=operator,
+                    json={"draft_sha256": other["draft_sha256"]}).status_code == 200
+    refreshed = api.post(path + "/batch", headers=operator, json=payload).json()
+    assert refreshed["results"] == report["results"] and refreshed["batch_sha256"] != report["batch_sha256"]
+    assert api.post(download_path, headers=operator, json=export).status_code == 409
     assert api.patch(f"{path}/{active['id']}/archive", headers=operator, json={"archived": True}).status_code == 200
     assert api.post(path + "/batch", headers=operator, json=payload).status_code == 409
 
