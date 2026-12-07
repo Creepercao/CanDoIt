@@ -25,6 +25,9 @@ const scenarioName = ref('')
 const savedScenarios = ref(null)
 const showArchived = ref(false)
 const scenarioNotice = ref('')
+const selectedScenarioIds = ref([])
+const batchResult = ref(null)
+const maxBatchScenarios = 12
 const scenarioPath = `/rules/drafts/${props.draftId}/quality/scenarios`
 const changeLabels = { unchanged: '无变化', citation: '仅引用变化', reply: '回复变化' }
 const replyLabels = {
@@ -43,6 +46,7 @@ const canSubmit = computed(() => !props.busy && props.asOf && turns.value.length
 const visibleScenarios = computed(() => savedScenarios.value?.filter(scenario => showArchived.value || !scenario.archived_at) || [])
 
 watch([questions, buyer, product, channel, () => props.asOf], () => { result.value = null })
+watch(selectedScenarioIds, () => { batchResult.value = null })
 
 async function replay() {
   await props.perform(async () => {
@@ -65,6 +69,8 @@ function replayInput() {
 async function loadScenarios() {
   await props.perform(async () => {
     savedScenarios.value = await props.request(scenarioPath)
+    const available = new Set(savedScenarios.value.filter(scenario => !scenario.archived_at).map(scenario => scenario.id))
+    selectedScenarioIds.value = selectedScenarioIds.value.filter(id => available.has(id))
     scenarioNotice.value = ''
   })
 }
@@ -95,10 +101,23 @@ async function replayScenario(scenario) {
   })
 }
 
+async function replayBatch() {
+  await props.perform(async () => {
+    batchResult.value = null
+    batchResult.value = await props.request(`${scenarioPath}/batch`, 'post', {
+      draft_sha256: props.draftHash,
+      scenario_ids: selectedScenarioIds.value,
+    })
+  })
+}
+
 async function setScenarioArchived(scenario, archived) {
   await props.perform(async () => {
     const updated = await props.request(`${scenarioPath}/${scenario.id}/archive`, 'patch', { archived })
     savedScenarios.value = savedScenarios.value.map(item => item.id === updated.id ? updated : item)
+    if (archived && selectedScenarioIds.value.includes(scenario.id)) {
+      selectedScenarioIds.value = selectedScenarioIds.value.filter(id => id !== scenario.id)
+    }
     if (archived && result.value?.scenario?.id === scenario.id) result.value = null
     scenarioNotice.value = archived ? '场景已归档。' : '场景已恢复。'
   })
@@ -147,6 +166,11 @@ async function setScenarioArchived(scenario, archived) {
             <span v-if="scenario.saved_draft_sha256 !== draftHash"> · 草稿已修订</span>
           </p>
           <div v-if="!scenario.archived_at" class="scope">
+            <label class="archive-toggle">
+              <input v-model="selectedScenarioIds" type="checkbox" :value="scenario.id"
+                :disabled="busy || (selectedScenarioIds.length >= maxBatchScenarios && !selectedScenarioIds.includes(scenario.id))" />
+              选入批量复测
+            </label>
             <button type="button" :disabled="busy" @click="loadScenario(scenario)">载入问句和条件</button>
             <button type="button" :disabled="busy" @click="replayScenario(scenario)">复测试跑场景</button>
             <button type="button" :disabled="busy" @click="setScenarioArchived(scenario, true)">归档场景</button>
@@ -157,6 +181,14 @@ async function setScenarioArchived(scenario, archived) {
           </div>
         </li>
       </ul>
+      <div v-if="visibleScenarios.some(scenario => !scenario.archived_at)" class="scope batch-controls">
+        <button type="button" :disabled="busy || !selectedScenarioIds.length" @click="replayBatch">批量复测所选场景</button>
+        <span class="meta">已选 {{ selectedScenarioIds.length }} / {{ maxBatchScenarios }}</span>
+      </div>
+    </section>
+    <section v-if="batchResult" class="results" aria-label="批量复测结果">
+      <p role="status">已复测 {{ batchResult.results.length }} 个场景，{{ batchResult.changed_scenarios }} 个场景有变化。</p>
+      <p class="meta">{{ batchResult.changed_turns }} 轮有变化 · 新增转人工 {{ batchResult.new_handoffs }} 轮</p>
     </section>
     <section v-if="result" class="results" aria-label="自定义对话结果">
       <p v-if="result.scenario" class="meta">场景 {{ result.scenario.name }}</p>
@@ -193,6 +225,7 @@ button, select, textarea, input { border: 1px solid var(--line); border-radius: 
 .scenarios { border-top: 1px solid var(--line); margin-top: .65rem; padding-top: .35rem; }
 .scenarios li { border-bottom: 1px solid var(--line); margin-top: .4rem; padding-bottom: .45rem; }
 .archive-toggle { display: flex; align-items: center; margin-top: .4rem; }
+.batch-controls { align-items: center; margin-top: .5rem; }
 textarea { min-width: 0; resize: vertical; }
 button { color: var(--teal); justify-self: start; }
 button:disabled { opacity: .55; }
