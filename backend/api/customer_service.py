@@ -425,7 +425,7 @@ def save_draft_scenario(draft_id: UUID, request: SaveDraftScenario, staff: Staff
 @router.post("/staff/rules/drafts/{draft_id}/quality/scenarios/{scenario_id}/replay")
 def replay_draft_scenario(draft_id: UUID, scenario_id: UUID, request: ReplayDraftScenario, staff: Staff):
     try:
-        scenario, snapshot = staff.store.draft_scenario_replay(draft_id.hex, scenario_id.hex)
+        (scenario,), snapshot = staff.store.draft_scenarios_replay(draft_id.hex, [scenario_id.hex])
     except LookupError as exc:
         raise HTTPException(404, str(exc)) from exc
     except ValueError as exc:

@@ -818,7 +818,7 @@ def test_staff_can_save_named_scenarios_scoped_to_one_draft(api):
     assert api.get(f"{root}/{other}/quality/scenarios", headers=operator).json() == []
 
 
-def test_saved_scenario_replays_new_draft_content_with_original_context(api):
+def test_saved_scenario_replays_new_draft_content_with_original_context(api, tmp_path):
     operator = staff_session(api)
     root = PREFIX + "/staff/rules/drafts"
     model = {"base_rule_id": "gift-live", "starts_at": "2026-11-24", "body": "满 599 元赠旅行装。"}
@@ -857,6 +857,13 @@ def test_saved_scenario_replays_new_draft_content_with_original_context(api):
     assert api.post(replay_path, headers=operator, json=request).status_code == 409
     assert api.patch(archive, headers=operator, json={"archived": False}).json() == saved
     assert api.post(replay_path, headers=operator, json=request).json() == result
+    alternate = api.post(path, headers=operator, json={
+        **payload, **request, "name": "另一日期", "as_of": "2026-11-26",
+    }).json()
+    store = SupportStore(tmp_path / "support.sqlite")
+    scenarios, snapshot = store.draft_scenarios_replay(draft["draft"]["id"], [saved["id"], alternate["id"]])
+    assert scenarios == [saved, alternate]
+    assert snapshot[2] == updated["draft_sha256"]
 
 
 def test_staff_can_replay_custom_turns_without_writing_draft_or_transcripts(api):

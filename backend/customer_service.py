@@ -1039,14 +1039,14 @@ class SupportStore:
                 db.execute("DELETE FROM support_rule_draft_scenario_archives WHERE scenario_id = ?", (scenario_id,))
             return self._get_draft_scenario(db, draft_id, scenario_id)
 
-    def draft_scenario_replay(self, draft_id, scenario_id):
+    def draft_scenarios_replay(self, draft_id, scenario_ids):
         with self.connect() as db:
             db.execute("BEGIN")
             draft = self._draft_for_replay(db, draft_id)
-            scenario = self._get_draft_scenario(db, draft_id, scenario_id)
-            if scenario["archived_at"]:
+            scenarios = [self._get_draft_scenario(db, draft_id, scenario_id) for scenario_id in scenario_ids]
+            if any(scenario["archived_at"] for scenario in scenarios):
                 raise ValueError("试跑场景已归档，请恢复后再复测。")
-            return scenario, self._draft_quality_snapshot(self._rules(db), draft)
+            return scenarios, self._draft_quality_snapshot(self._rules(db), draft)
 
     def draft_quality_catalogs(self, draft_id):
         with self.connect() as db:
