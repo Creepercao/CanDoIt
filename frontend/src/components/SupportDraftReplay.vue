@@ -15,7 +15,7 @@ const props = defineProps({
   perform: { type: Function, required: true },
   busy: Boolean,
 })
-const emit = defineEmits(['select-date'])
+const emit = defineEmits(['select-date', 'download-report'])
 
 const buyer = ref('a')
 const product = ref(props.initialProduct)
@@ -107,6 +107,18 @@ async function replayBatch() {
   })
 }
 
+async function downloadBatchReport() {
+  await props.perform(async () => {
+    const report = batchResult.value
+    const content = await props.request(`${scenarioPath}/batch/report`, 'post', {
+      draft_sha256: report.draft_sha256,
+      scenario_ids: report.results.map(entry => entry.scenario.id),
+      batch_sha256: report.batch_sha256,
+    })
+    emit('download-report', content, `customer-scenarios-${props.draftId}.md`)
+  })
+}
+
 async function setScenarioArchived(scenario, archived) {
   await props.perform(async () => {
     const updated = await props.request(`${scenarioPath}/${scenario.id}/archive`, 'patch', { archived })
@@ -185,6 +197,7 @@ async function setScenarioArchived(scenario, archived) {
     <section v-if="batchResult" class="results" aria-label="批量复测结果">
       <p role="status">已复测 {{ batchResult.results.length }} 个场景，{{ batchResult.changed_scenarios }} 个场景有变化。</p>
       <p class="meta">{{ batchResult.changed_turns }} 轮有变化 · 新增转人工 {{ batchResult.new_handoffs }} 轮</p>
+      <button type="button" :disabled="busy" @click="downloadBatchReport">下载批量复测报告</button>
       <details v-for="entry in batchResult.results" :key="entry.scenario.id" class="batch-entry">
         <summary>
           {{ entry.scenario.name }} · {{ entry.evaluation_date }}
