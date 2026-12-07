@@ -1,5 +1,6 @@
 <script setup>
 import { computed, ref, watch } from 'vue'
+import SupportReplayResult from './SupportReplayResult.vue'
 
 const props = defineProps({
   draftId: { type: String, required: true },
@@ -29,11 +30,6 @@ const selectedScenarioIds = ref([])
 const batchResult = ref(null)
 const maxBatchScenarios = 12
 const scenarioPath = `/rules/drafts/${props.draftId}/quality/scenarios`
-const changeLabels = { unchanged: '无变化', citation: '仅引用变化', reply: '回复变化' }
-const replyLabels = {
-  policy: '规则答复', order: '订单查询', gift_review: '赠品核实',
-  after_sale: '售后进度', unavailable: '订单不可用', clarify: '需要澄清', handoff: '转人工',
-}
 const ruleQuestions = {
   gift: '当前活动有什么赠品？',
   returns: '这款商品拆封后能退换吗？',
@@ -189,28 +185,19 @@ async function setScenarioArchived(scenario, archived) {
     <section v-if="batchResult" class="results" aria-label="批量复测结果">
       <p role="status">已复测 {{ batchResult.results.length }} 个场景，{{ batchResult.changed_scenarios }} 个场景有变化。</p>
       <p class="meta">{{ batchResult.changed_turns }} 轮有变化 · 新增转人工 {{ batchResult.new_handoffs }} 轮</p>
+      <details v-for="entry in batchResult.results" :key="entry.scenario.id" class="batch-entry">
+        <summary>
+          {{ entry.scenario.name }} · {{ entry.evaluation_date }}
+          <span v-if="entry.new_handoffs" class="validation">新增转人工 {{ entry.new_handoffs }} 轮</span>
+          <span v-else class="meta">{{ entry.changed_turns }} 轮有变化</span>
+        </summary>
+        <p class="meta">顾客 {{ entry.buyer.toUpperCase() }} · {{ products[entry.product] }} · {{ channels[entry.channel] }}</p>
+        <SupportReplayResult :result="entry" />
+      </details>
     </section>
     <section v-if="result" class="results" aria-label="自定义对话结果">
       <p v-if="result.scenario" class="meta">场景 {{ result.scenario.name }}</p>
-      <p role="status">{{ result.evaluation_date }} 试跑 {{ result.turns.length }} 轮，{{ result.changed_turns }} 轮有变化。</p>
-      <p v-if="result.new_handoffs" class="validation">草稿新增转人工 {{ result.new_handoffs }} 轮。</p>
-      <ol>
-        <li v-for="(turn, index) in result.turns" :key="index" class="turn">
-          <p><strong>{{ turn.query }}</strong> <span class="meta">{{ changeLabels[turn.change] }}</span></p>
-          <dl>
-            <template v-for="[label, reply] in [['现行', turn.current], ['草稿', turn.proposed]]" :key="label">
-              <dt>{{ label }} · {{ replyLabels[reply.kind] || reply.kind }}</dt>
-              <dd>
-                <p>{{ reply.text }}</p>
-                <p v-if="reply.citation" class="meta">
-                  规则 {{ reply.citation.rule_id }} · 核对日期 {{ reply.citation.effective_date }}
-                  · {{ reply.citation.start }} 生效<span v-if="reply.citation.end">，{{ reply.citation.end }} 起失效</span>
-                </p>
-              </dd>
-            </template>
-          </dl>
-        </li>
-      </ol>
+      <SupportReplayResult :result="result" />
     </section>
   </details>
 </template>
@@ -232,8 +219,5 @@ button:disabled { opacity: .55; }
 p { white-space: pre-wrap; overflow-wrap: anywhere; margin: .25rem 0; }
 .meta { color: var(--muted); font-size: .82rem; }
 .validation { color: #922c23; }
-.results ol { margin: .5rem 0; padding-left: 1.5rem; list-style: decimal; }
-.turn { border-top: 1px solid var(--line); padding: .5rem 0; }
-dt { color: var(--teal); font-weight: 650; font-size: .82rem; margin-top: .35rem; }
-dd { margin: 0; }
+.batch-entry { border-top: 1px solid var(--line); padding: .5rem 0; overflow-wrap: anywhere; }
 </style>
