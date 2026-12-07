@@ -866,6 +866,38 @@ def test_saved_scenario_replays_new_draft_content_with_original_context(api, tmp
     assert snapshot[2] == updated["draft_sha256"]
 
 
+def test_batch_replay_preserves_order_and_each_saved_date(api):
+    operator = staff_session(api)
+    root = PREFIX + "/staff/rules/drafts"
+    model = {"base_rule_id": "gift-nov-current", "starts_at": "2026-11-24", "ends_at": "2026-11-26",
+             "body": "满 699 元赠旅行装。"}
+    draft = api.post(root, headers=operator, json=model).json()
+    path = f"{root}/{draft['draft']['id']}/quality/scenarios"
+    options = {"draft_sha256": draft["draft_sha256"], "questions": ["当前活动有什么赠品？"]}
+    active = api.post(path, headers=operator, json={**options, "name": "生效", "as_of": "2026-11-24"}).json()
+    expired = api.post(path, headers=operator, json={**options, "name": "失效", "as_of": "2026-11-26"}).json()
+    payload = {"draft_sha256": draft["draft_sha256"], "scenario_ids": [expired["id"], active["id"]]}
+    assert api.post(path + "/batch", json=payload).status_code == 401
+    assert api.post(path + "/batch", headers=operator, json={**payload, "scenario_ids": []}).status_code == 422
+    assert api.post(path + "/batch", headers=operator, json={
+        **payload, "scenario_ids": [active["id"]] * 2,
+    }).status_code == 422
+    assert api.post(path + "/batch", headers=operator, json={**payload, "draft_sha256": "0" * 64}).status_code == 409
+    response = api.post(path + "/batch", headers=operator, json=payload)
+    assert response.status_code == 200 and response.headers["Cache-Control"] == "no-store"
+    report = response.json()
+    assert report["changed_scenarios"] == 2 and report["changed_turns"] == 2 and report["new_handoffs"] == 1
+    assert [item["scenario"]["id"] for item in report["results"]] == payload["scenario_ids"]
+    first, second = report["results"]
+    assert first["evaluation_date"] == "2026-11-26" and first["turns"][0]["proposed"]["kind"] == "handoff"
+    assert second["evaluation_date"] == "2026-11-24" and "699" in second["turns"][0]["proposed"]["text"]
+    assert api.get(PREFIX + "/staff/quality", headers=operator).json() == []
+    other = api.post(root, headers=operator, json=model).json()["draft"]["id"]
+    assert api.post(f"{root}/{other}/quality/scenarios/batch", headers=operator, json=payload).status_code == 404
+    assert api.patch(f"{path}/{active['id']}/archive", headers=operator, json={"archived": True}).status_code == 200
+    assert api.post(path + "/batch", headers=operator, json=payload).status_code == 409
+
+
 def test_staff_can_replay_custom_turns_without_writing_draft_or_transcripts(api):
     buyer, _ = session(api)
     operator = staff_session(api)

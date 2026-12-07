@@ -8,7 +8,7 @@ from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Path as ApiPath, Query, Response
-from pydantic import BaseModel, Field, StringConstraints
+from pydantic import BaseModel, Field, StringConstraints, field_validator
 
 from backend.customer_quality import compare_draft_quality, replay_draft_conversation, review_draft_boundaries, run_quality
 from backend.customer_quality_report import render_boundary_report, render_quality_report
@@ -99,6 +99,17 @@ class SaveDraftScenario(DraftConversation):
 
 class ReplayDraftScenario(BaseModel):
     draft_sha256: DraftHash
+
+
+class ReplayDraftScenarios(ReplayDraftScenario):
+    scenario_ids: Annotated[list[UUID], Field(min_length=1, max_length=12)]
+
+    @field_validator("scenario_ids")
+    @classmethod
+    def unique_scenarios(cls, value):
+        if len(value) != len(set(value)):
+            raise ValueError("请选择不同的试跑场景。")
+        return value
 
 
 class ArchiveDraftScenario(BaseModel):
@@ -422,17 +433,35 @@ def save_draft_scenario(draft_id: UUID, request: SaveDraftScenario, staff: Staff
         raise HTTPException(409, str(exc)) from exc
 
 
-@router.post("/staff/rules/drafts/{draft_id}/quality/scenarios/{scenario_id}/replay")
-def replay_draft_scenario(draft_id: UUID, scenario_id: UUID, request: ReplayDraftScenario, staff: Staff):
+def scenario_replay_snapshot(draft_id, scenario_ids, staff):
     try:
-        (scenario,), snapshot = staff.store.draft_scenarios_replay(draft_id.hex, [scenario_id.hex])
+        return staff.store.draft_scenarios_replay(draft_id.hex, [scenario_id.hex for scenario_id in scenario_ids])
     except LookupError as exc:
         raise HTTPException(404, str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from exc
-    replay = DraftConversation.model_validate({**scenario, "draft_sha256": request.draft_sha256})
+
+
+def run_saved_replay(scenario, snapshot, draft_sha256):
+    replay = DraftConversation.model_validate({**scenario, "draft_sha256": draft_sha256})
     return {**run_draft_replay(replay, snapshot),
             "scenario": {key: scenario[key] for key in ("id", "name", "saved_draft_sha256")}}
+
+
+@router.post("/staff/rules/drafts/{draft_id}/quality/scenarios/{scenario_id}/replay")
+def replay_draft_scenario(draft_id: UUID, scenario_id: UUID, request: ReplayDraftScenario, staff: Staff):
+    (scenario,), snapshot = scenario_replay_snapshot(draft_id, [scenario_id], staff)
+    return run_saved_replay(scenario, snapshot, request.draft_sha256)
+
+
+@router.post("/staff/rules/drafts/{draft_id}/quality/scenarios/batch")
+def replay_draft_scenarios(draft_id: UUID, request: ReplayDraftScenarios, staff: Staff):
+    scenarios, snapshot = scenario_replay_snapshot(draft_id, request.scenario_ids, staff)
+    results = [run_saved_replay(scenario, snapshot, request.draft_sha256) for scenario in scenarios]
+    return {"draft_sha256": snapshot[2], "results": results,
+            "changed_scenarios": sum(result["changed_turns"] > 0 for result in results),
+            "changed_turns": sum(result["changed_turns"] for result in results),
+            "new_handoffs": sum(result["new_handoffs"] for result in results)}
 
 
 @router.patch("/staff/rules/drafts/{draft_id}/quality/scenarios/{scenario_id}/archive")
