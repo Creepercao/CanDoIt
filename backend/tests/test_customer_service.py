@@ -907,6 +907,12 @@ def test_batch_replay_preserves_order_and_each_saved_date(api, tmp_path):
     saved = saved_response.json()
     assert saved["batch_sha256"] == report["batch_sha256"]
     assert api.post(save_path, headers=operator, json=export).json() == saved
+    history = path + "/batch/runs"
+    archived_path = f"{history}/{saved['id']}"
+    assert api.get(history).status_code == 401 and api.get(archived_path).status_code == 401
+    summary = api.get(history, headers=operator).json()["runs"][0]
+    assert summary["id"] == saved["id"] and summary["new_handoffs"] == 1
+    assert "report" not in summary
     with SupportStore(tmp_path / "support.sqlite").connect() as db:
         rows = db.execute("SELECT report FROM support_rule_draft_batch_runs").fetchall()
     assert [json.loads(row["report"]) for row in rows] == [report]
@@ -925,6 +931,10 @@ def test_batch_replay_preserves_order_and_each_saved_date(api, tmp_path):
     assert api.post(save_path, headers=operator, json=export).status_code == 409
     assert api.patch(f"{path}/{active['id']}/archive", headers=operator, json={"archived": True}).status_code == 200
     assert api.post(path + "/batch", headers=operator, json=payload).status_code == 409
+    assert api.get(other_path + f"/quality/scenarios/batch/runs/{saved['id']}", headers=operator).status_code == 404
+    archived = api.get(archived_path, headers=operator).json()
+    assert archived == {"id": saved["id"], "saved_at": saved["saved_at"], "report": report}
+    assert api.get(archived_path + "/report", headers=operator).text == download.text
 
 
 def test_staff_can_replay_custom_turns_without_writing_draft_or_transcripts(api):

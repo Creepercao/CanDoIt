@@ -21,6 +21,7 @@ Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max
 OrderId = Annotated[str, StringConstraints(pattern=r"^DEMO-\d{4}$")]
 DraftHash = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
 DraftHistoryEntryId = Annotated[int, ApiPath(ge=1, le=2**63 - 1)]
+BatchRunId = Annotated[int, ApiPath(ge=1, le=2**63 - 1)]
 
 
 class StartSession(BaseModel):
@@ -486,6 +487,29 @@ def save_draft_scenario_batch(draft_id: UUID, request: ReviewedDraftScenarioBatc
     if report["batch_sha256"] != request.batch_sha256:
         raise HTTPException(409, "规则或批量结果已更新，请重新复测后保存。")
     return staff.store.save_draft_batch_run(draft_id.hex, report)
+
+
+@router.get("/staff/rules/drafts/{draft_id}/quality/scenarios/batch/runs")
+def draft_scenario_batch_runs(draft_id: UUID, staff: Staff, limit: Annotated[int, Query(ge=1, le=50)] = 20,
+                              before: Annotated[int | None, Query(ge=1, le=2**63 - 1)] = None):
+    try:
+        return staff.store.draft_batch_runs(draft_id.hex, limit=limit, before=before)
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+
+
+@router.get("/staff/rules/drafts/{draft_id}/quality/scenarios/batch/runs/{run_id}")
+def draft_scenario_batch_run(draft_id: UUID, run_id: BatchRunId, staff: Staff):
+    try:
+        return staff.store.draft_batch_run(draft_id.hex, run_id)
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+
+
+@router.get("/staff/rules/drafts/{draft_id}/quality/scenarios/batch/runs/{run_id}/report")
+def export_saved_scenario_batch(draft_id: UUID, run_id: BatchRunId, staff: Staff):
+    run = draft_scenario_batch_run(draft_id, run_id, staff)
+    return markdown_download(render_scenario_batch_report(run["report"]), f"customer-scenarios-run-{run_id}.md")
 
 
 @router.patch("/staff/rules/drafts/{draft_id}/quality/scenarios/{scenario_id}/archive")

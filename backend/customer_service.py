@@ -1068,6 +1068,38 @@ class SupportStore:
             """, (draft_id, digest)).fetchone()
             return {**dict(row), "batch_sha256": digest}
 
+    @staticmethod
+    def _get_draft_batch_run(db, draft_id, run_id):
+        row = db.execute("""
+            SELECT id, saved_at, report FROM support_rule_draft_batch_runs WHERE draft_id = ? AND id = ?
+        """, (draft_id, run_id)).fetchone()
+        if row is None:
+            raise LookupError("找不到该草稿的批量复测记录。")
+        return {"id": row["id"], "saved_at": row["saved_at"], "report": json.loads(row["report"])}
+
+    def draft_batch_run(self, draft_id, run_id):
+        with self.connect() as db:
+            return self._get_draft_batch_run(db, draft_id, run_id)
+
+    def draft_batch_runs(self, draft_id, *, limit, before=None):
+        with self.connect() as db:
+            db.execute("BEGIN")
+            if self._rule_drafts(db, draft_id).fetchone() is None:
+                raise LookupError("找不到该规则草稿。")
+            query = "SELECT id, saved_at, report FROM support_rule_draft_batch_runs WHERE draft_id = ?"
+            params = (draft_id,)
+            if before is not None:
+                query += " AND id < ?"
+                params += (before,)
+            rows = db.execute(query + " ORDER BY id DESC LIMIT ?", (*params, limit + 1)).fetchall()
+            summaries = []
+            for row in rows[:limit]:
+                report = json.loads(row["report"])
+                summaries.append({"id": row["id"], "saved_at": row["saved_at"],
+                                  "scenarios": [result["scenario"] for result in report["results"]],
+                                  "changed_scenarios": report["changed_scenarios"], "new_handoffs": report["new_handoffs"]})
+            return {"runs": summaries, "next_before": rows[limit - 1]["id"] if len(rows) > limit else None}
+
     def draft_quality_catalogs(self, draft_id):
         with self.connect() as db:
             db.execute("BEGIN")
