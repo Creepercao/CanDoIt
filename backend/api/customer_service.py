@@ -114,7 +114,7 @@ class ReplayDraftScenarios(ReplayDraftScenario):
         return value
 
 
-class ExportDraftScenarioBatch(ReplayDraftScenarios):
+class ReviewedDraftScenarioBatch(ReplayDraftScenarios):
     batch_sha256: DraftHash
 
 
@@ -473,11 +473,19 @@ def replay_draft_scenarios(draft_id: UUID, request: ReplayDraftScenarios, staff:
 
 
 @router.post("/staff/rules/drafts/{draft_id}/quality/scenarios/batch/report")
-def export_draft_scenario_batch(draft_id: UUID, request: ExportDraftScenarioBatch, staff: Staff):
+def export_draft_scenario_batch(draft_id: UUID, request: ReviewedDraftScenarioBatch, staff: Staff):
     report = replay_draft_scenarios(draft_id, request, staff)
     if report["batch_sha256"] != request.batch_sha256:
         raise HTTPException(409, "规则或批量结果已更新，请重新复测后下载。")
     return markdown_download(render_scenario_batch_report(report), f"customer-scenarios-{draft_id.hex}.md")
+
+
+@router.post("/staff/rules/drafts/{draft_id}/quality/scenarios/batch/save", status_code=201)
+def save_draft_scenario_batch(draft_id: UUID, request: ReviewedDraftScenarioBatch, staff: Staff):
+    report = replay_draft_scenarios(draft_id, request, staff)
+    if report["batch_sha256"] != request.batch_sha256:
+        raise HTTPException(409, "规则或批量结果已更新，请重新复测后保存。")
+    return staff.store.save_draft_batch_run(draft_id.hex, report)
 
 
 @router.patch("/staff/rules/drafts/{draft_id}/quality/scenarios/{scenario_id}/archive")

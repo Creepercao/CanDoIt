@@ -339,6 +339,13 @@ class SupportStore:
                     scenario_id TEXT PRIMARY KEY REFERENCES support_rule_draft_scenarios(id),
                     archived_at TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS support_rule_draft_batch_runs (
+                    id INTEGER PRIMARY KEY, draft_id TEXT NOT NULL REFERENCES support_rule_drafts(id),
+                    batch_sha256 TEXT NOT NULL, saved_at TEXT NOT NULL, report TEXT NOT NULL,
+                    UNIQUE (draft_id, batch_sha256)
+                );
+                CREATE INDEX IF NOT EXISTS support_rule_draft_batch_runs_draft
+                    ON support_rule_draft_batch_runs(draft_id, id);
                 CREATE INDEX IF NOT EXISTS support_rule_drafts_published ON support_rule_drafts(published_id);
                 CREATE TABLE IF NOT EXISTS support_rule_publications (
                     version_id TEXT PRIMARY KEY REFERENCES support_rule_versions(id),
@@ -1047,6 +1054,19 @@ class SupportStore:
             if any(scenario["archived_at"] for scenario in scenarios):
                 raise ValueError("试跑场景已归档，请恢复后再复测。")
             return scenarios, self._draft_quality_snapshot(self._rules(db), draft)
+
+    def save_draft_batch_run(self, draft_id, report):
+        digest = report["batch_sha256"]
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("""
+                INSERT INTO support_rule_draft_batch_runs (draft_id, batch_sha256, saved_at, report)
+                VALUES (?, ?, ?, ?) ON CONFLICT(draft_id, batch_sha256) DO NOTHING
+            """, (draft_id, digest, datetime.now(timezone.utc).isoformat(), json.dumps(report, ensure_ascii=False)))
+            row = db.execute("""
+                SELECT id, saved_at FROM support_rule_draft_batch_runs WHERE draft_id = ? AND batch_sha256 = ?
+            """, (draft_id, digest)).fetchone()
+            return {**dict(row), "batch_sha256": digest}
 
     def draft_quality_catalogs(self, draft_id):
         with self.connect() as db:

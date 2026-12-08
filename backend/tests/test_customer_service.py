@@ -866,7 +866,7 @@ def test_saved_scenario_replays_new_draft_content_with_original_context(api, tmp
     assert snapshot[2] == updated["draft_sha256"]
 
 
-def test_batch_replay_preserves_order_and_each_saved_date(api):
+def test_batch_replay_preserves_order_and_each_saved_date(api, tmp_path):
     operator = staff_session(api)
     root = PREFIX + "/staff/rules/drafts"
     model = {"base_rule_id": "gift-nov-current", "starts_at": "2026-11-24", "ends_at": "2026-11-26",
@@ -899,6 +899,17 @@ def test_batch_replay_preserves_order_and_each_saved_date(api):
     assert "text/markdown" in download.headers["content-type"] and "customer-scenarios-" in download.headers["content-disposition"]
     assert "活动 &#124; 生效" in download.text and "新增转人工" in download.text and "699" in download.text
     assert report["batch_sha256"] in download.text
+    save_path = path + "/batch/save"
+    assert api.post(save_path, json=export).status_code == 401
+    assert api.post(save_path, headers=operator, json={**export, "batch_sha256": "0" * 64}).status_code == 409
+    saved_response = api.post(save_path, headers=operator, json=export)
+    assert saved_response.status_code == 201
+    saved = saved_response.json()
+    assert saved["batch_sha256"] == report["batch_sha256"]
+    assert api.post(save_path, headers=operator, json=export).json() == saved
+    with SupportStore(tmp_path / "support.sqlite").connect() as db:
+        rows = db.execute("SELECT report FROM support_rule_draft_batch_runs").fetchall()
+    assert [json.loads(row["report"]) for row in rows] == [report]
     assert api.post(download_path, headers=operator, json={
         **export, "scenario_ids": list(reversed(payload["scenario_ids"])),
     }).status_code == 409
@@ -911,6 +922,7 @@ def test_batch_replay_preserves_order_and_each_saved_date(api):
     refreshed = api.post(path + "/batch", headers=operator, json=payload).json()
     assert refreshed["results"] == report["results"] and refreshed["batch_sha256"] != report["batch_sha256"]
     assert api.post(download_path, headers=operator, json=export).status_code == 409
+    assert api.post(save_path, headers=operator, json=export).status_code == 409
     assert api.patch(f"{path}/{active['id']}/archive", headers=operator, json={"archived": True}).status_code == 200
     assert api.post(path + "/batch", headers=operator, json=payload).status_code == 409
 
