@@ -1,5 +1,5 @@
 <script setup>
-import { ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import SupportReplayResult from './SupportReplayResult.vue'
 
 const props = defineProps({
@@ -14,6 +14,20 @@ const basePath = `/rules/drafts/${props.draftId}/quality/scenarios/batch/runs`
 const runs = ref(null)
 const nextBefore = ref(null)
 const opened = ref(null)
+const otherRunId = ref('')
+const comparison = ref(null)
+const comparableRuns = computed(() => {
+  if (!opened.value) return []
+  const scenarioIds = new Set(opened.value.report.results.map(entry => entry.scenario.id))
+  return runs.value.filter(run => run.id !== opened.value.id &&
+    run.scenarios.length === scenarioIds.size && run.scenarios.every(scenario => scenarioIds.has(scenario.id)))
+})
+
+watch(opened, () => {
+  otherRunId.value = ''
+  comparison.value = null
+})
+watch(otherRunId, () => { comparison.value = null })
 
 async function loadHistory(before = null) {
   await props.perform(async () => {
@@ -28,6 +42,13 @@ async function loadHistory(before = null) {
 async function openRun(runId) {
   await props.perform(async () => {
     opened.value = await props.request(`${basePath}/${runId}`)
+  })
+}
+
+async function compareRuns() {
+  await props.perform(async () => {
+    const search = new URLSearchParams({ with_run_id: otherRunId.value })
+    comparison.value = await props.request(`${basePath}/${opened.value.id}/compare?${search}`)
   })
 }
 </script>
@@ -52,6 +73,43 @@ async function openRun(runId) {
     <section v-if="opened" :key="opened.id" class="report" aria-label="已保存复测详情">
       <h4>复测记录 #{{ opened.id }}</h4>
       <p>{{ opened.report.changed_turns }} 轮有变化 · 新增转人工 {{ opened.report.new_handoffs }} 轮</p>
+      <div v-if="comparableRuns.length" class="compare-controls">
+        <label>对照记录
+          <select v-model="otherRunId" :disabled="busy">
+            <option value="">选择相同场景的记录</option>
+            <option v-for="run in comparableRuns" :key="run.id" :value="run.id">
+              #{{ run.id }} · {{ formatTime(run.saved_at) }}
+            </option>
+          </select>
+        </label>
+        <button type="button" :disabled="busy || !otherRunId" @click="compareRuns">对照草稿答复</button>
+      </div>
+      <p v-else class="muted">当前列表暂无同一组场景的其他记录。</p>
+      <section v-if="comparison" class="differences" aria-label="历史复测差异">
+        <h4>记录 #{{ comparison.before_run_id }} 至 #{{ comparison.after_run_id }}</h4>
+        <p role="status">对照 {{ comparison.scenario_count }} 个场景，{{ comparison.changed_turns }} 轮有变化 ·
+          新增转人工 {{ comparison.new_handoffs }} 轮</p>
+        <p v-if="!comparison.changes.length">草稿答复与引用无变化。</p>
+        <details v-for="entry in comparison.changes" :key="entry.scenario.id" open>
+          <summary>{{ entry.scenario.name }} · {{ entry.evaluation_date }}</summary>
+          <div v-for="turn in entry.turns" :key="turn.turn" class="turn">
+            <strong>第 {{ turn.turn }} 轮 · {{ turn.query }}</strong>
+            <p v-if="turn.new_handoff" class="muted">新增转人工</p>
+            <dl>
+              <template v-for="[label, reply] in [['较早草稿', turn.previous], ['较晚草稿', turn.current]]" :key="label">
+                <dt>{{ label }}</dt>
+                <dd>
+                  <p>{{ reply.text }}</p>
+                  <p v-if="reply.citation" class="muted">
+                    规则 {{ reply.citation.rule_id }} · 核对日期 {{ reply.citation.effective_date }}
+                    · {{ reply.citation.start }} 生效<span v-if="reply.citation.end">，{{ reply.citation.end }} 起失效</span>
+                  </p>
+                </dd>
+              </template>
+            </dl>
+          </div>
+        </details>
+      </section>
       <details v-for="entry in opened.report.results" :key="entry.scenario.id">
         <summary>{{ entry.scenario.name }} · {{ entry.evaluation_date }}</summary>
         <SupportReplayResult :result="entry" />
@@ -69,4 +127,12 @@ small { color: var(--muted); }
 h4, p { margin: 0 0 .35rem; }
 details { padding-block: .25rem; }
 summary { cursor: pointer; }
+.compare-controls { display: flex; flex-wrap: wrap; align-items: end; gap: .5rem; margin-block: .5rem; }
+.compare-controls label { display: grid; gap: .2rem; }
+.differences { border: 1px solid var(--line); padding: .65rem; margin-block: .55rem; }
+.turn { padding: .4rem 0 0; overflow-wrap: anywhere; }
+.turn dl { margin: .25rem 0; }
+.turn dt { color: var(--teal); font-weight: 650; font-size: .82rem; }
+.turn dd { margin: .2rem 0 .45rem; white-space: pre-wrap; }
+.muted { color: var(--muted); font-size: .82rem; }
 </style>
