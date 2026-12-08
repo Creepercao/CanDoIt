@@ -28,6 +28,7 @@ const showArchived = ref(false)
 const scenarioNotice = ref('')
 const selectedScenarioIds = ref([])
 const batchResult = ref(null)
+const savedBatch = ref(null)
 const maxBatchScenarios = 12
 const scenarioPath = `/rules/drafts/${props.draftId}/quality/scenarios`
 const ruleQuestions = {
@@ -100,6 +101,7 @@ async function replayScenario(scenario) {
 async function replayBatch() {
   await props.perform(async () => {
     batchResult.value = null
+    savedBatch.value = null
     batchResult.value = await props.request(`${scenarioPath}/batch`, 'post', {
       draft_sha256: props.draftHash,
       scenario_ids: selectedScenarioIds.value,
@@ -107,14 +109,24 @@ async function replayBatch() {
   })
 }
 
+function reviewedBatchPayload() {
+  const report = batchResult.value
+  return {
+    draft_sha256: report.draft_sha256,
+    scenario_ids: report.results.map(entry => entry.scenario.id),
+    batch_sha256: report.batch_sha256,
+  }
+}
+
+async function saveBatchReport() {
+  await props.perform(async () => {
+    savedBatch.value = await props.request(`${scenarioPath}/batch/save`, 'post', reviewedBatchPayload())
+  })
+}
+
 async function downloadBatchReport() {
   await props.perform(async () => {
-    const report = batchResult.value
-    const content = await props.request(`${scenarioPath}/batch/report`, 'post', {
-      draft_sha256: report.draft_sha256,
-      scenario_ids: report.results.map(entry => entry.scenario.id),
-      batch_sha256: report.batch_sha256,
-    })
+    const content = await props.request(`${scenarioPath}/batch/report`, 'post', reviewedBatchPayload())
     emit('download-report', content, `customer-scenarios-${props.draftId}.md`)
   })
 }
@@ -197,7 +209,11 @@ async function setScenarioArchived(scenario, archived) {
     <section v-if="batchResult" class="results" aria-label="批量复测结果">
       <p role="status">已复测 {{ batchResult.results.length }} 个场景，{{ batchResult.changed_scenarios }} 个场景有变化。</p>
       <p class="meta">{{ batchResult.changed_turns }} 轮有变化 · 新增转人工 {{ batchResult.new_handoffs }} 轮</p>
-      <button type="button" :disabled="busy" @click="downloadBatchReport">下载批量复测报告</button>
+      <div class="actions">
+        <button type="button" :disabled="busy || !!savedBatch" @click="saveBatchReport">保存批量复测记录</button>
+        <button type="button" :disabled="busy" @click="downloadBatchReport">下载批量复测报告</button>
+      </div>
+      <p v-if="savedBatch" role="status">已保存复测记录 #{{ savedBatch.id }}。</p>
       <details v-for="entry in batchResult.results" :key="entry.scenario.id" class="batch-entry">
         <summary>
           {{ entry.scenario.name }} · {{ entry.evaluation_date }}
