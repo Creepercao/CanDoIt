@@ -9,6 +9,7 @@ const props = defineProps({
   formatTime: { type: Function, required: true },
   busy: Boolean,
 })
+const emit = defineEmits(['download-report'])
 
 const basePath = `/rules/drafts/${props.draftId}/quality/scenarios/batch/runs`
 const runs = ref(null)
@@ -51,6 +52,14 @@ async function compareRuns() {
     comparison.value = await props.request(`${basePath}/${opened.value.id}/compare?${search}`)
   })
 }
+
+async function downloadRun() {
+  await props.perform(async () => {
+    const runId = opened.value.id
+    const content = await props.request(`${basePath}/${runId}/report`)
+    emit('download-report', content, `customer-scenarios-run-${runId}.md`)
+  })
+}
 </script>
 
 <template>
@@ -73,6 +82,7 @@ async function compareRuns() {
     <section v-if="opened" :key="opened.id" class="report" aria-label="已保存复测详情">
       <h4>复测记录 #{{ opened.id }}</h4>
       <p>{{ opened.report.changed_turns }} 轮有变化 · 新增转人工 {{ opened.report.new_handoffs }} 轮</p>
+      <button type="button" :disabled="busy" @click="downloadRun">下载已保存复测报告</button>
       <div v-if="comparableRuns.length" class="compare-controls">
         <label>对照记录
           <select v-model="otherRunId" :disabled="busy">

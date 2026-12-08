@@ -542,7 +542,8 @@ function timeLabel(value) {
               :products="products" :channels="channels" :request="request" :perform="perform" :busy="busy"
               @select-date="selectDraftDate" @download-report="downloadMarkdown" />
             <SupportDraftBatchHistory :key="preview.draft.id" :draft-id="preview.draft.id"
-              :request="request" :perform="perform" :format-time="timeLabel" :busy="busy" />
+              :request="request" :perform="perform" :format-time="timeLabel" :busy="busy"
+              @download-report="downloadMarkdown" />
             <section v-if="boundaryReview" class="evidence" aria-label="关键日期试跑">
               <p role="status">已试跑 {{ boundaryReview.checks.length }} 个关键日期</p>
               <p class="hint">发布时会核验并归档这次试跑结果。</p>
