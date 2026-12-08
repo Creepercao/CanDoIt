@@ -158,6 +158,35 @@ def replay_draft_conversation(current, proposed, questions, *, buyer, product, c
             "new_handoffs": sum(turn["new_handoff"] for turn in turns)}
 
 
+def compare_saved_scenario_batches(first, second):
+    before, after = sorted((first, second), key=lambda run: run["id"])
+    if before["id"] == after["id"]:
+        raise ValueError("请选择两次不同的复测记录。")
+    prior, latest = (
+        {item["scenario"]["id"]: item for item in run["report"]["results"]} for run in (before, after)
+    )
+    if prior.keys() != latest.keys():
+        raise ValueError("两次复测需使用同一组场景。")
+    changes = []
+    for scenario_id, old in prior.items():
+        new = latest[scenario_id]
+        context = ("evaluation_date", "buyer", "product", "channel")
+        same_questions = [turn["query"] for turn in old["turns"]] == [turn["query"] for turn in new["turns"]]
+        if not same_questions or any(old[key] != new[key] for key in context):
+            raise ValueError("场景的问句或模拟条件已变化，无法直接对照。")
+        turns = []
+        for index, (old_turn, new_turn) in enumerate(zip(old["turns"], new["turns"], strict=True), start=1):
+            previous, current = old_turn["proposed"], new_turn["proposed"]
+            if previous != current:
+                turns.append({"turn": index, "query": old_turn["query"], "previous": previous, "current": current,
+                              "new_handoff": previous["kind"] != "handoff" and current["kind"] == "handoff"})
+        if turns:
+            changes.append({"scenario": new["scenario"], "evaluation_date": new["evaluation_date"], "turns": turns})
+    return {"before_run_id": before["id"], "after_run_id": after["id"], "scenario_count": len(prior),
+            "changes": changes, "changed_turns": sum(len(item["turns"]) for item in changes),
+            "new_handoffs": sum(turn["new_handoff"] for item in changes for turn in item["turns"])}
+
+
 def _evaluate(cases, rules, turn, as_of):
     results, rankings = [], []
     for identifier, category, buyer, queries, checks in cases:

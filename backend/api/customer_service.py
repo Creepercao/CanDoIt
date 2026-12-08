@@ -12,7 +12,9 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Header, HTTPException, Path as ApiPath, Query, Response
 from pydantic import BaseModel, Field, StringConstraints, field_validator
 
-from backend.customer_quality import compare_draft_quality, replay_draft_conversation, review_draft_boundaries, run_quality
+from backend.customer_quality import (
+    compare_draft_quality, compare_saved_scenario_batches, replay_draft_conversation, review_draft_boundaries, run_quality,
+)
 from backend.customer_quality_report import render_boundary_report, render_quality_report, render_scenario_batch_report
 from backend.customer_service import CHANNELS, DEMO_DATE, ORDERS, PRODUCTS, SupportStore, visible_order
 
@@ -510,6 +512,17 @@ def draft_scenario_batch_run(draft_id: UUID, run_id: BatchRunId, staff: Staff):
 def export_saved_scenario_batch(draft_id: UUID, run_id: BatchRunId, staff: Staff):
     run = draft_scenario_batch_run(draft_id, run_id, staff)
     return markdown_download(render_scenario_batch_report(run["report"]), f"customer-scenarios-run-{run_id}.md")
+
+
+@router.get("/staff/rules/drafts/{draft_id}/quality/scenarios/batch/runs/{run_id}/compare")
+def compare_draft_scenario_batches(draft_id: UUID, run_id: BatchRunId, staff: Staff,
+                                   with_run_id: Annotated[int, Query(ge=1, le=2**63 - 1)]):
+    first = draft_scenario_batch_run(draft_id, run_id, staff)
+    second = draft_scenario_batch_run(draft_id, with_run_id, staff)
+    try:
+        return compare_saved_scenario_batches(first, second)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
 
 
 @router.patch("/staff/rules/drafts/{draft_id}/quality/scenarios/{scenario_id}/archive")

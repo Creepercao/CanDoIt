@@ -937,6 +937,46 @@ def test_batch_replay_preserves_order_and_each_saved_date(api, tmp_path):
     assert api.get(archived_path + "/report", headers=operator).text == download.text
 
 
+def test_saved_batch_comparison_requires_the_same_scenarios(api):
+    operator = staff_session(api)
+    root = PREFIX + "/staff/rules/drafts"
+    model = {"base_rule_id": "gift-nov-current", "starts_at": "2026-11-24", "body": "满 699 元赠旅行装。"}
+    draft = api.post(root, headers=operator, json=model).json()
+    draft_path = f"{root}/{draft['draft']['id']}"
+    path = draft_path + "/quality/scenarios"
+    options = {"draft_sha256": draft["draft_sha256"], "questions": ["当前活动有什么赠品？"], "as_of": "2026-11-26"}
+    ids = [api.post(path, headers=operator, json={**options, "name": name}).json()["id"]
+           for name in ("场景甲", "场景乙")]
+
+    def save(draft_hash, scenario_ids):
+        data = {"draft_sha256": draft_hash, "scenario_ids": scenario_ids}
+        result = api.post(path + "/batch", headers=operator, json=data).json()
+        return api.post(path + "/batch/save", headers=operator,
+                        json={**data, "batch_sha256": result["batch_sha256"]}).json()["id"]
+
+    first = save(draft["draft_sha256"], ids)
+    updated = api.patch(draft_path, headers=operator, json={
+        **model, "ends_at": "2026-11-25", "draft_sha256": draft["draft_sha256"],
+    }).json()
+    second = save(updated["draft_sha256"], list(reversed(ids)))
+    subset = save(updated["draft_sha256"], ids[:1])
+    history = path + "/batch/runs"
+    latest_page = api.get(history, headers=operator, params={"limit": 2}).json()
+    assert [item["id"] for item in latest_page["runs"]] == [subset, second]
+    next_page = api.get(history, headers=operator, params={"before": latest_page["next_before"]}).json()
+    assert [item["id"] for item in next_page["runs"]] == [first] and next_page["next_before"] is None
+    compare_path = f"{history}/{second}/compare"
+    assert api.get(compare_path, params={"with_run_id": first}).status_code == 401
+    report = api.get(compare_path, headers=operator, params={"with_run_id": first}).json()
+    assert (report["before_run_id"], report["after_run_id"], report["scenario_count"]) == (first, second, 2)
+    assert report["changed_turns"] == report["new_handoffs"] == 2
+    assert [item["scenario"]["id"] for item in report["changes"]] == ids
+    assert report["changes"][0]["turns"][0]["current"]["kind"] == "handoff"
+    assert "699" in report["changes"][0]["turns"][0]["previous"]["text"]
+    for invalid in (subset, second):
+        assert api.get(compare_path, headers=operator, params={"with_run_id": invalid}).status_code == 409
+
+
 def test_staff_can_replay_custom_turns_without_writing_draft_or_transcripts(api):
     buyer, _ = session(api)
     operator = staff_session(api)
