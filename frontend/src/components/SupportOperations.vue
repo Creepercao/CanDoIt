@@ -1,5 +1,5 @@
 <script setup>
-import { computed, nextTick, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import SupportRuleChanges from './SupportRuleChanges.vue'
 import SupportDraftHistory from './SupportDraftHistory.vue'
 import SupportDraftReplay from './SupportDraftReplay.vue'
@@ -27,6 +27,8 @@ const draftQuality = ref(null)
 const draftEvaluationDate = ref('')
 const boundaryReview = ref(null)
 const publicationNote = ref('')
+const publicationBatch = ref(null)
+watch(preview, () => { publicationBatch.value = null })
 const draftNotice = ref('')
 const runs = ref([])
 const report = ref(null)
@@ -219,6 +221,7 @@ async function publishRule() {
       draft_sha256: preview.value.draft_sha256,
       note: publicationNote.value.trim() || null,
       review_sha256: boundaryReview.value?.review_sha256 || null,
+      batch_run_id: publicationBatch.value?.id || null,
     })
     draftNotice.value = ''
     resetDraftReview('')
@@ -517,6 +520,11 @@ function timeLabel(value) {
             <label v-if="!preview.published && preview.impact?.publishable">
               发布说明（选填）<textarea v-model="publicationNote" rows="2" maxlength="300" :disabled="busy" />
             </label>
+            <div v-if="publicationBatch" class="actions" aria-label="待绑定批量复测">
+              <p class="hint" role="status">发布时绑定复测记录 #{{ publicationBatch.id }}
+                · {{ publicationBatch.scenarios.length }} 个场景 · 新增转人工 {{ publicationBatch.new_handoffs }} 轮</p>
+              <button type="button" :disabled="busy" @click="publicationBatch = null">取消绑定</button>
+            </div>
             <div v-if="preview.state === 'archived'" class="actions">
               <button :disabled="busy" @click="setDraftArchived(false)">恢复草稿</button>
               <small>{{ timeLabel(preview.draft.archived_at) }} 归档</small>
@@ -542,8 +550,9 @@ function timeLabel(value) {
               :products="products" :channels="channels" :request="request" :perform="perform" :busy="busy"
               @select-date="selectDraftDate" @download-report="downloadMarkdown" />
             <SupportDraftBatchHistory :key="preview.draft.id" :draft-id="preview.draft.id"
+              :can-attach="preview.state === 'ready'" :attached-run-id="publicationBatch?.id"
               :request="request" :perform="perform" :format-time="timeLabel" :busy="busy"
-              @download-report="downloadMarkdown" />
+              @download-report="downloadMarkdown" @attach-run="publicationBatch = $event" />
             <section v-if="boundaryReview" class="evidence" aria-label="关键日期试跑">
               <p role="status">已试跑 {{ boundaryReview.checks.length }} 个关键日期</p>
               <p class="hint">发布时会核验并归档这次试跑结果。</p>
