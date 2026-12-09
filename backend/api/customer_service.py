@@ -260,6 +260,15 @@ def export_published_rule_report(version_id: Annotated[str, ApiPath(min_length=1
     return markdown_download(render_boundary_report(result), f"customer-rule-{version_id}.md")
 
 
+@router.get("/staff/rules/versions/{version_id}/batch-report")
+def export_published_batch_report(version_id: Annotated[str, ApiPath(min_length=1, max_length=64)], staff: Staff):
+    batch = staff.store.get_published_rule_batch(version_id)
+    if batch is None:
+        raise HTTPException(404, "该规则版本没有绑定批量复测报告。")
+    run_id, report = batch
+    return markdown_download(render_scenario_batch_report(report), f"customer-scenarios-run-{run_id}.md")
+
+
 @router.get("/staff/rules/versions/{version_id}/compare")
 def compare_rule_versions(version_id: Annotated[str, ApiPath(min_length=1, max_length=64)],
                           with_id: Annotated[str, Query(min_length=1, max_length=64)], staff: Staff):

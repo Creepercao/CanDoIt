@@ -1180,6 +1180,15 @@ class SupportStore:
             row = db.execute("SELECT report FROM support_rule_reviews WHERE version_id = ?", (version_id,)).fetchone()
             return json.loads(row["report"]) if row else None
 
+    def get_published_rule_batch(self, version_id):
+        with self.connect() as db:
+            row = db.execute("""
+                SELECT run.id, run.report FROM support_rule_publication_batches publication
+                JOIN support_rule_draft_batch_runs run ON run.id = publication.run_id
+                WHERE publication.version_id = ?
+            """, (version_id,)).fetchone()
+            return (row["id"], json.loads(row["report"])) if row else None
+
     def record_quality(self, report):
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")

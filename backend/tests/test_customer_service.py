@@ -1158,6 +1158,19 @@ def test_publish_batch_requires_current_draft_and_catalog(api):
     assert receipt["batch_run_id"] == third and receipt["review_sha256"] == review["review_sha256"]
     retried = api.post(path + "/publish", headers=operator, json={**payload, "batch_run_id": first})
     assert retried.json()["publication"] == receipt
+    version = response.json()["published"]["id"]
+    reports = PREFIX + "/staff/rules/versions"
+    original = api.get(scenarios + f"/batch/runs/{third}/report", headers=operator)
+    published_report = f"{reports}/{version}/batch-report"
+    assert api.get(published_report).status_code == 401
+    downloaded = api.get(published_report, headers=staff_session(api))
+    assert downloaded.status_code == 200 and downloaded.content == original.content
+    assert downloaded.headers["Cache-Control"] == "no-store"
+    assert api.get(f"{reports}/gift-nov-current/batch-report", headers=operator).status_code == 404
+    replacement = api.post(root, headers=operator, json={**model, "base_rule_id": version, "starts_at": "2026-11-25"}).json()
+    assert api.post(f"{root}/{replacement['draft']['id']}/publish", headers=operator,
+                    json={"draft_sha256": replacement["draft_sha256"]}).status_code == 200
+    assert api.get(published_report, headers=operator).content == original.content
 
 
 def test_boundary_report_exports_reviewed_result_and_rejects_a_new_catalog(api):
