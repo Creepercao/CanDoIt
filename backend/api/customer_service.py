@@ -1,7 +1,5 @@
 """API for CanDoIt's local e-commerce demo."""
 
-import hashlib
-import json
 from dataclasses import dataclass
 from datetime import date
 from functools import partial
@@ -16,7 +14,7 @@ from backend.customer_quality import (
     compare_draft_quality, compare_saved_scenario_batches, replay_draft_conversation, review_draft_boundaries, run_quality,
 )
 from backend.customer_quality_report import render_boundary_report, render_quality_report, render_scenario_batch_report
-from backend.customer_service import CHANNELS, DEMO_DATE, ORDERS, PRODUCTS, SupportStore, visible_order
+from backend.customer_service import CHANNELS, DEMO_DATE, ORDERS, PRODUCTS, SupportStore, scenario_batch_hash, visible_order
 
 router = APIRouter(prefix="/customer-service", tags=["customer-service"])
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)]
@@ -69,6 +67,7 @@ class PublishRule(BaseModel):
     draft_sha256: DraftHash
     note: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=300)] | None = None
     review_sha256: DraftHash | None = None
+    batch_run_id: Annotated[int, Field(ge=1, le=2**63 - 1)] | None = None
 
 
 class EditRuleDraft(RuleDraft):
@@ -379,7 +378,7 @@ def publish_draft(draft_id: UUID, request: PublishRule, staff: Staff):
         build_review = (partial(review_draft_boundaries, expected_sha256=request.review_sha256)
                         if request.review_sha256 else None)
         staff.store.publish_rule(draft_id.hex, request.draft_sha256, staff_id=staff.id,
-                                 note=request.note, build_review=build_review)
+                                 note=request.note, build_review=build_review, batch_run_id=request.batch_run_id)
         return staff.store.preview_rule(draft_id.hex)
     except LookupError as exc:
         raise HTTPException(404, str(exc)) from exc
@@ -471,8 +470,7 @@ def replay_draft_scenarios(draft_id: UUID, request: ReplayDraftScenarios, staff:
               "changed_scenarios": sum(result["changed_turns"] > 0 for result in results),
               "changed_turns": sum(result["changed_turns"] for result in results),
               "new_handoffs": sum(result["new_handoffs"] for result in results)}
-    encoded = json.dumps([snapshot[0], snapshot[1], report], ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-    return {**report, "batch_sha256": hashlib.sha256(encoded.encode("utf-8")).hexdigest()}
+    return {**report, "batch_sha256": scenario_batch_hash(snapshot[0], snapshot[1], report)}
 
 
 @router.post("/staff/rules/drafts/{draft_id}/quality/scenarios/batch/report")

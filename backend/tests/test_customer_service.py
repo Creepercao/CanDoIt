@@ -1110,6 +1110,56 @@ def test_published_rule_download_keeps_its_review_after_replacement(api, monkeyp
     assert api.get(f"{root}/versions/{next_publish['published']['id']}/report", headers=operator).status_code == 404
 
 
+def test_publish_batch_requires_current_draft_and_catalog(api):
+    operator = staff_session(api)
+    root = PREFIX + "/staff/rules/drafts"
+    model = {"base_rule_id": "gift-nov-current", "starts_at": "2026-11-24", "body": "实付满 569 元赠旅行装。"}
+    draft = api.post(root, headers=operator, json=model).json()
+    path = f"{root}/{draft['draft']['id']}"
+    scenarios = path + "/quality/scenarios"
+    draft_hash = draft["draft_sha256"]
+    scenario = api.post(scenarios, headers=operator, json={
+        "draft_sha256": draft_hash, "name": "商城满赠", "as_of": "2026-11-24", "questions": ["当前活动有什么赠品？"],
+    }).json()
+
+    def save_run(current_hash):
+        payload = {"draft_sha256": current_hash, "scenario_ids": [scenario["id"]]}
+        report = api.post(scenarios + "/batch", headers=operator, json=payload).json()
+        saved = api.post(scenarios + "/batch/save", headers=operator, json={
+            **payload, "batch_sha256": report["batch_sha256"],
+        })
+        assert saved.status_code == 201
+        return saved.json()["id"]
+
+    first = save_run(draft_hash)
+    updated = api.patch(path, headers=operator, json={
+        **model, "draft_sha256": draft_hash, "body": "实付满 589 元赠旅行装。",
+    })
+    assert updated.status_code == 200
+    draft_hash = updated.json()["draft_sha256"]
+    payload = {"draft_sha256": draft_hash, "batch_run_id": first}
+    assert api.post(path + "/publish", headers=operator, json=payload).status_code == 409
+
+    second = save_run(draft_hash)
+    other = api.post(root, headers=operator, json={**model, "base_rule_id": "gift-live"}).json()
+    other_path = f"{root}/{other['draft']['id']}"
+    other_payload = {"draft_sha256": other["draft_sha256"]}
+    assert api.post(other_path + "/publish", headers=operator, json={**other_payload, "batch_run_id": second}).status_code == 404
+    assert api.post(other_path + "/publish", headers=operator, json=other_payload).status_code == 200
+    assert api.post(path + "/publish", headers=operator, json={**payload, "batch_run_id": second}).status_code == 409
+    assert api.get(path, headers=operator).json()["publication"] is None
+
+    third = save_run(draft_hash)
+    review = api.get(path + "/quality/boundaries", headers=operator).json()
+    payload = {**payload, "review_sha256": review["review_sha256"], "batch_run_id": third}
+    response = api.post(path + "/publish", headers=operator, json=payload)
+    assert response.status_code == 200
+    receipt = response.json()["publication"]
+    assert receipt["batch_run_id"] == third and receipt["review_sha256"] == review["review_sha256"]
+    retried = api.post(path + "/publish", headers=operator, json={**payload, "batch_run_id": first})
+    assert retried.json()["publication"] == receipt
+
+
 def test_boundary_report_exports_reviewed_result_and_rejects_a_new_catalog(api):
     operator = staff_session(api)
     root = PREFIX + "/staff/rules/drafts"

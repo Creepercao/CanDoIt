@@ -259,6 +259,12 @@ def support_turn(buyer, message, product, channel, state, rules, after_sales, cl
     return {**reply, "intent_source": source}, next_state
 
 
+def scenario_batch_hash(current, proposed, report):
+    content = {key: value for key, value in report.items() if key != "batch_sha256"}
+    encoded = json.dumps([current, proposed, content], ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
 class SupportStore:
     """Persist demo sessions and handoffs outside the public output directory."""
 
@@ -355,6 +361,10 @@ class SupportStore:
                 CREATE TABLE IF NOT EXISTS support_rule_reviews (
                     version_id TEXT PRIMARY KEY REFERENCES support_rule_publications(version_id),
                     review_sha256 TEXT NOT NULL, report TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS support_rule_publication_batches (
+                    version_id TEXT PRIMARY KEY REFERENCES support_rule_publications(version_id),
+                    run_id INTEGER NOT NULL REFERENCES support_rule_draft_batch_runs(id)
                 );
                 CREATE TABLE IF NOT EXISTS support_quality_runs (
                     id INTEGER PRIMARY KEY, created_at TEXT NOT NULL, report TEXT NOT NULL
@@ -594,16 +604,22 @@ class SupportStore:
     def _rule_publications(db, version_id=None):
         query = """
             SELECT p.version_id, p.published_at, substr(p.staff_id, 1, 12) AS publisher,
-                   p.note, r.review_sha256, s.source_rule_id
+                   p.note, r.review_sha256, s.source_rule_id, b.run_id AS batch_run_id
             FROM support_rule_publications p
             LEFT JOIN support_rule_reviews r ON r.version_id = p.version_id
+            LEFT JOIN support_rule_publication_batches b ON b.version_id = p.version_id
             LEFT JOIN support_rule_drafts d ON d.published_id = p.version_id
             LEFT JOIN support_rule_draft_sources s ON s.draft_id = d.id
         """
         rows = db.execute(query + " WHERE p.version_id = ?", (version_id,)) if version_id else db.execute(query)
         fields = ("published_at", "publisher", "note", "review_sha256", "source_rule_id")
-        return {row["version_id"]: {field: row[field] for field in fields}
-                for row in rows}
+        publications = {}
+        for row in rows:
+            publication = {field: row[field] for field in fields}
+            if row["batch_run_id"] is not None:
+                publication["batch_run_id"] = row["batch_run_id"]
+            publications[row["version_id"]] = publication
+        return publications
 
     @staticmethod
     def _rule_state(rule, day):
@@ -1116,7 +1132,13 @@ class SupportStore:
                   "starts_at": candidate[5], "ends_at": candidate[6]}
         return current, proposed, cls._draft_hash(draft), window
 
-    def publish_rule(self, draft_id, reviewed_hash, *, staff_id, note=None, build_review=None):
+    @staticmethod
+    def _batch_matches_snapshot(report, snapshot):
+        current, proposed, draft_hash, _ = snapshot
+        return (report["draft_sha256"] == draft_hash and
+                report["batch_sha256"] == scenario_batch_hash(current, proposed, report))
+
+    def publish_rule(self, draft_id, reviewed_hash, *, staff_id, note=None, build_review=None, batch_run_id=None):
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             draft = self._rule_drafts(db, draft_id).fetchone()
@@ -1129,8 +1151,14 @@ class SupportStore:
                 return draft["published_id"]
             current = self._rules(db)
             review = None
-            if build_review is not None:
-                review = build_review(*self._draft_quality_snapshot(current, draft))
+            if build_review is not None or batch_run_id is not None:
+                snapshot = self._draft_quality_snapshot(current, draft)
+                if batch_run_id is not None:
+                    report = self._get_draft_batch_run(db, draft_id, batch_run_id)["report"]
+                    if not self._batch_matches_snapshot(report, snapshot):
+                        raise ValueError("批量复测记录对应的草稿或规则目录已变化，请重新复测后发布。")
+                if build_review is not None:
+                    review = build_review(*snapshot)
             else:
                 self._validate_rule_change(current, draft["base_rule_id"], draft["starts_at"], draft["ends_at"])
             rule_id = f"policy-{draft_id}"
@@ -1142,6 +1170,8 @@ class SupportStore:
             if review is not None:
                 db.execute("INSERT INTO support_rule_reviews VALUES (?, ?, ?)",
                            (rule_id, review["review_sha256"], json.dumps(review, ensure_ascii=False)))
+            if batch_run_id is not None:
+                db.execute("INSERT INTO support_rule_publication_batches VALUES (?, ?)", (rule_id, batch_run_id))
             self._record_draft_history(db, draft_id, staff_id, "published")
             return rule_id
 
