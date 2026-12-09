@@ -912,6 +912,7 @@ def test_batch_replay_preserves_order_and_each_saved_date(api, tmp_path):
     assert api.get(history).status_code == 401 and api.get(archived_path).status_code == 401
     summary = api.get(history, headers=operator).json()["runs"][0]
     assert summary["id"] == saved["id"] and summary["new_handoffs"] == 1
+    assert summary["publication_eligible"] is True
     assert "report" not in summary
     with SupportStore(tmp_path / "support.sqlite").connect() as db:
         rows = db.execute("SELECT report FROM support_rule_draft_batch_runs").fetchall()
@@ -927,6 +928,7 @@ def test_batch_replay_preserves_order_and_each_saved_date(api, tmp_path):
                     json={"draft_sha256": other["draft_sha256"]}).status_code == 200
     refreshed = api.post(path + "/batch", headers=operator, json=payload).json()
     assert refreshed["results"] == report["results"] and refreshed["batch_sha256"] != report["batch_sha256"]
+    assert api.get(history, headers=operator).json()["runs"][0]["publication_eligible"] is False
     assert api.post(download_path, headers=operator, json=export).status_code == 409
     assert api.post(save_path, headers=operator, json=export).status_code == 409
     assert api.patch(f"{path}/{active['id']}/archive", headers=operator, json={"archived": True}).status_code == 200
@@ -1159,6 +1161,8 @@ def test_publish_batch_requires_current_draft_and_catalog(api):
     retried = api.post(path + "/publish", headers=operator, json={**payload, "batch_run_id": first})
     assert retried.json()["publication"] == receipt
     version = response.json()["published"]["id"]
+    summaries = api.get(scenarios + "/batch/runs", headers=operator).json()["runs"]
+    assert len(summaries) == 3 and not any(run["publication_eligible"] for run in summaries)
     reports = PREFIX + "/staff/rules/versions"
     original = api.get(scenarios + f"/batch/runs/{third}/report", headers=operator)
     published_report = f"{reports}/{version}/batch-report"

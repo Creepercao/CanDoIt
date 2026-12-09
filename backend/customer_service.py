@@ -1100,7 +1100,8 @@ class SupportStore:
     def draft_batch_runs(self, draft_id, *, limit, before=None):
         with self.connect() as db:
             db.execute("BEGIN")
-            if self._rule_drafts(db, draft_id).fetchone() is None:
+            draft = self._rule_drafts(db, draft_id).fetchone()
+            if draft is None:
                 raise LookupError("找不到该规则草稿。")
             query = "SELECT id, saved_at, report FROM support_rule_draft_batch_runs WHERE draft_id = ?"
             params = (draft_id,)
@@ -1108,12 +1109,20 @@ class SupportStore:
                 query += " AND id < ?"
                 params += (before,)
             rows = db.execute(query + " ORDER BY id DESC LIMIT ?", (*params, limit + 1)).fetchall()
+            snapshot = None
+            if rows and not (draft["archived_at"] or draft["published_id"]):
+                try:
+                    snapshot = self._draft_quality_snapshot(self._rules(db), draft)
+                except ValueError:
+                    # A draft pending rebase can still show all of its history.
+                    pass
             summaries = []
             for row in rows[:limit]:
                 report = json.loads(row["report"])
                 summaries.append({"id": row["id"], "saved_at": row["saved_at"],
                                   "scenarios": [result["scenario"] for result in report["results"]],
-                                  "changed_scenarios": report["changed_scenarios"], "new_handoffs": report["new_handoffs"]})
+                                  "changed_scenarios": report["changed_scenarios"], "new_handoffs": report["new_handoffs"],
+                                  "publication_eligible": snapshot is not None and self._batch_matches_snapshot(report, snapshot)})
             return {"runs": summaries, "next_before": rows[limit - 1]["id"] if len(rows) > limit else None}
 
     def draft_quality_catalogs(self, draft_id):
