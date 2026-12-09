@@ -26,6 +26,7 @@ const scenarioName = ref('')
 const savedScenarios = ref(null)
 const showArchived = ref(false)
 const scenarioNotice = ref('')
+const replayPanel = ref(null)
 const selectedScenarioIds = ref([])
 const batchResult = ref(null)
 const savedBatch = ref(null)
@@ -63,14 +64,34 @@ function replayInput() {
   }
 }
 
+async function refreshSavedScenarios() {
+  savedScenarios.value = await props.request(scenarioPath)
+  return new Set(savedScenarios.value.filter(scenario => !scenario.archived_at).map(scenario => scenario.id))
+}
+
 async function loadScenarios() {
   await props.perform(async () => {
-    savedScenarios.value = await props.request(scenarioPath)
-    const available = new Set(savedScenarios.value.filter(scenario => !scenario.archived_at).map(scenario => scenario.id))
+    const available = await refreshSavedScenarios()
     selectedScenarioIds.value = selectedScenarioIds.value.filter(id => available.has(id))
     scenarioNotice.value = ''
   })
 }
+
+async function restoreBatchSelection(scenarioIds) {
+  await props.perform(async () => {
+    const available = await refreshSavedScenarios()
+    const allAvailable = scenarioIds.every(id => available.has(id))
+    selectedScenarioIds.value = allAvailable ? [...scenarioIds] : []
+    batchResult.value = null
+    scenarioNotice.value = allAvailable
+      ? `已恢复 ${scenarioIds.length} 个场景，可按当前草稿重新复测。`
+      : '该批次有不可用的场景，请检查归档状态后再恢复。'
+    replayPanel.value.open = true
+    replayPanel.value.querySelector('summary').focus()
+  })
+}
+
+defineExpose({ restoreBatchSelection })
 
 async function saveScenario() {
   await props.perform(async () => {
@@ -145,7 +166,7 @@ async function setScenarioArchived(scenario, archived) {
 </script>
 
 <template>
-  <details class="draft-replay" aria-label="自定义对话试跑">
+  <details ref="replayPanel" class="draft-replay" aria-label="自定义对话试跑">
     <summary>自定义对话试跑</summary>
     <form @submit.prevent="replay">
       <div class="scope">

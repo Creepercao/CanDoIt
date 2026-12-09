@@ -11,7 +11,7 @@ const props = defineProps({
   attachedRunId: { type: Number, default: null },
   busy: Boolean,
 })
-const emit = defineEmits(['download-report', 'attach-run'])
+const emit = defineEmits(['download-report', 'attach-run', 'restore-selection'])
 
 const basePath = `/rules/drafts/${props.draftId}/quality/scenarios/batch/runs`
 const runs = ref(null)
@@ -87,6 +87,8 @@ async function downloadRun() {
       <p>{{ opened.report.changed_turns }} 轮有变化 · 新增转人工 {{ opened.report.new_handoffs }} 轮</p>
       <button type="button" :disabled="busy" @click="downloadRun">下载已保存复测报告</button>
       <template v-if="canAttach">
+        <button type="button" :disabled="busy"
+          @click="emit('restore-selection', opened.report.results.map(entry => entry.scenario.id))">恢复该批场景的勾选</button>
         <button v-if="openedSummary?.publication_eligible" type="button"
           :disabled="busy || attachedRunId === opened.id" @click="emit('attach-run', openedSummary)">
           {{ attachedRunId === opened.id ? '已选为发布附件' : '作为发布附件' }}
