@@ -336,6 +336,13 @@ async function downloadPublishedReport(versionId) {
   })
 }
 
+async function downloadPublishedBatch(versionId, runId) {
+  await perform(async () => {
+    const content = await request(`/rules/versions/${versionId}/batch-report`)
+    downloadMarkdown(content, `customer-scenarios-run-${runId}.md`)
+  })
+}
+
 function downloadMarkdown(content, filename) {
   const url = URL.createObjectURL(new Blob([content], { type: 'text/markdown;charset=utf-8' }))
   const download = document.createElement('a')
@@ -438,6 +445,10 @@ function timeLabel(value) {
               </button>
               <button v-if="rule.publication.review_sha256" :disabled="busy"
                 @click="downloadPublishedReport(rule.id)">下载归档试跑报告</button>
+              <button v-if="rule.publication.batch_run_id" :disabled="busy"
+                @click="downloadPublishedBatch(rule.id, rule.publication.batch_run_id)">
+                下载发布时绑定的复测 #{{ rule.publication.batch_run_id }}
+              </button>
             </div>
             <div v-if="rule.previous_id || rule.next_id" class="actions">
               <button v-if="rule.previous_id" @click="openRuleVersion(rule.previous_id)">查看上一版</button>
@@ -538,6 +549,10 @@ function timeLabel(value) {
             </div>
             <div v-else class="actions">
               <p class="hint" role="status">新版本已发布。<span v-if="preview.publication?.review_sha256">试跑结果已归档。</span></p>
+              <button v-if="preview.publication?.batch_run_id" :disabled="busy"
+                @click="downloadPublishedBatch(preview.published.id, preview.publication.batch_run_id)">
+                下载本次发布附件 #{{ preview.publication.batch_run_id }}
+              </button>
               <button :disabled="busy" @click="openRuleVersion(preview.published.id)">查看发布记录</button>
             </div>
             <SupportDraftHistory :key="JSON.stringify([preview.draft.id, preview.draft_sha256, preview.state])"
