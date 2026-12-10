@@ -14,7 +14,9 @@ from backend.customer_quality import (
     compare_draft_quality, compare_saved_scenario_batches, replay_draft_conversation, review_draft_boundaries, run_quality,
 )
 from backend.customer_quality_report import render_boundary_report, render_quality_report, render_scenario_batch_report
-from backend.customer_service import CHANNELS, DEMO_DATE, ORDERS, PRODUCTS, SupportStore, scenario_batch_hash, visible_order
+from backend.customer_service import (
+    CHANNELS, DEMO_DATE, ORDERS, PRODUCTS, SupportStore, published_batch_scenario_inputs, scenario_batch_hash, visible_order,
+)
 
 router = APIRouter(prefix="/customer-service", tags=["customer-service"])
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)]
@@ -267,6 +269,15 @@ def export_published_batch_report(version_id: Annotated[str, ApiPath(min_length=
         raise HTTPException(404, "该规则版本没有绑定批量复测报告。")
     run_id, report = batch
     return markdown_download(render_scenario_batch_report(report), f"customer-scenarios-run-{run_id}.md")
+
+
+@router.get("/staff/rules/versions/{version_id}/batch-scenarios")
+def published_batch_scenarios(version_id: Annotated[str, ApiPath(min_length=1, max_length=64)], staff: Staff):
+    batch = staff.store.get_published_rule_batch(version_id)
+    if batch is None:
+        raise HTTPException(404, "该规则版本没有绑定批量复测。")
+    run_id, report = batch
+    return {"version_id": version_id, "run_id": run_id, "scenarios": published_batch_scenario_inputs(report)}
 
 
 @router.get("/staff/rules/versions/{version_id}/compare")

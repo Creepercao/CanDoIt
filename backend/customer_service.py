@@ -265,6 +265,16 @@ def scenario_batch_hash(current, proposed, report):
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
 
+def published_batch_scenario_inputs(report):
+    return [
+        {"id": result["scenario"]["id"], "name": result["scenario"]["name"],
+         "as_of": result["evaluation_date"], "buyer": result["buyer"],
+         "product": result["product"], "channel": result["channel"],
+         "questions": [turn["query"] for turn in result["turns"]]}
+        for result in report["results"]
+    ]
+
+
 class SupportStore:
     """Persist demo sessions and handoffs outside the public output directory."""
 

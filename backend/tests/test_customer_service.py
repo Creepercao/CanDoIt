@@ -1166,6 +1166,9 @@ def test_publish_batch_requires_current_draft_and_catalog(api):
     reports = PREFIX + "/staff/rules/versions"
     original = api.get(scenarios + f"/batch/runs/{third}/report", headers=operator)
     published_report = f"{reports}/{version}/batch-report"
+    scenario_manifest = f"{reports}/{version}/batch-scenarios"
+    assert api.get(scenario_manifest).status_code == 401
+    assert api.get(f"{reports}/gift-nov-current/batch-scenarios", headers=operator).status_code == 404
     assert api.get(published_report).status_code == 401
     downloaded = api.get(published_report, headers=staff_session(api))
     assert downloaded.status_code == 200 and downloaded.content == original.content
@@ -1175,6 +1178,11 @@ def test_publish_batch_requires_current_draft_and_catalog(api):
     assert api.post(f"{root}/{replacement['draft']['id']}/publish", headers=operator,
                     json={"draft_sha256": replacement["draft_sha256"]}).status_code == 200
     assert api.get(published_report, headers=operator).content == original.content
+    assert api.get(scenario_manifest, headers=operator).json() == {
+        "version_id": version, "run_id": third,
+        "scenarios": [{"id": scenario["id"], "name": "商城满赠", "as_of": "2026-11-24",
+                       "buyer": "a", "product": "cream", "channel": "web", "questions": ["当前活动有什么赠品？"]}],
+    }
 
 
 def test_boundary_report_exports_reviewed_result_and_rejects_a_new_catalog(api):
