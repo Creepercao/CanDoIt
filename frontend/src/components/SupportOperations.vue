@@ -568,7 +568,9 @@ function timeLabel(value) {
               :request="request" :perform="perform" :format-time="timeLabel" :busy="busy" @reuse-body="reuseDraftBody" />
             <SupportPublishedScenarios v-if="preview.impact?.publishable && publishedScenarioSources.length"
               :key="`published-scenarios-${preview.draft_sha256}`" :sources="publishedScenarioSources"
-              :products="products" :channels="channels" :busy="busy" :request="request" :perform="perform" />
+              :draft-id="preview.draft.id" :draft-hash="preview.draft_sha256"
+              :products="products" :channels="channels" :busy="busy" :request="request" :perform="perform"
+              @imported="draftReplay?.restoreBatchSelection($event)" />
             <SupportDraftReplay v-if="preview.impact?.publishable" ref="draftReplay" :key="`replay-${preview.draft_sha256}`"
               :draft-id="preview.draft.id" :draft-hash="preview.draft_sha256" :as-of="draftEvaluationDate"
               :topic="preview.previous.topic"
