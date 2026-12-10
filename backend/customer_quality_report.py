@@ -27,6 +27,9 @@ def render_scenario_batch_report(report):
                       (result["evaluation_date"], result["buyer"].upper(),
                        PRODUCTS[result["product"]], CHANNELS[result["channel"]]),
                   ])]
+        origin = result["scenario"].get("imported_from")
+        if origin:
+            lines += [f"来源规则 {_cell(origin['version_id'])} · 发布复测 #{origin['run_id']}", ""]
         rows = []
         for turn in result["turns"]:
             change = "新增转人工" if turn["new_handoff"] else REPLAY_CHANGES[turn["change"]]

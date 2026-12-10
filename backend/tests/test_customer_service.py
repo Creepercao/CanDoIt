@@ -1210,9 +1210,16 @@ def test_publish_batch_requires_current_draft_and_catalog(api):
     copied, = added["scenarios"]
     assert copied["name"] == "商城满赠 (2)" and copied["id"] != scenario["id"]
     assert copied["as_of"] == "2026-11-24" and copied["questions"] == scenario["questions"]
+    assert copied["imported_from"] == {"version_id": version, "run_id": third, "scenario_id": scenario["id"]}
     assert api.post(imported_path, headers=operator, json=request).json() == {"created": 0, "scenarios": [copied]}
     assert api.post(f"{destination}/{copied['id']}/replay", headers=operator,
                     json={"draft_sha256": restored["draft_sha256"]}).json()["evaluation_date"] == copied["as_of"]
+    next_input = {**request, "scenario_ids": [copied["id"]]}
+    replayed = api.post(destination + "/batch", headers=operator, json=next_input).json()
+    exported = api.post(destination + "/batch/report", headers=operator, json={
+        **next_input, "batch_sha256": replayed["batch_sha256"],
+    })
+    assert f"来源规则 {version} · 发布复测 #{third}" in exported.text
 
 
 def test_boundary_report_exports_reviewed_result_and_rejects_a_new_catalog(api):

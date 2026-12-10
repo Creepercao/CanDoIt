@@ -485,8 +485,8 @@ def scenario_replay_snapshot(draft_id, scenario_ids, staff):
 
 def run_saved_replay(scenario, snapshot, draft_sha256):
     replay = DraftConversation.model_validate({**scenario, "draft_sha256": draft_sha256})
-    return {**run_draft_replay(replay, snapshot),
-            "scenario": {key: scenario[key] for key in ("id", "name", "saved_draft_sha256")}}
+    metadata = {key: scenario[key] for key in ("id", "name", "saved_draft_sha256", "imported_from") if key in scenario}
+    return {**run_draft_replay(replay, snapshot), "scenario": metadata}
 
 
 @router.post("/staff/rules/drafts/{draft_id}/quality/scenarios/{scenario_id}/replay")

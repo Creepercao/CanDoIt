@@ -1102,6 +1102,9 @@ class SupportStore:
                     scenario = inputs[source_id].copy()
                     del scenario["id"]
                     original_name = scenario.pop("name")
+                    scenario["imported_from"] = {
+                        "version_id": version_id, "run_id": run_id, "scenario_id": source_id,
+                    }
                     name = original_name
                     index = 2
                     while name in names:
