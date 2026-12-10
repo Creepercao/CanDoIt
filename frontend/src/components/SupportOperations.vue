@@ -4,6 +4,7 @@ import SupportRuleChanges from './SupportRuleChanges.vue'
 import SupportDraftHistory from './SupportDraftHistory.vue'
 import SupportDraftReplay from './SupportDraftReplay.vue'
 import SupportDraftBatchHistory from './SupportDraftBatchHistory.vue'
+import SupportPublishedScenarios from './SupportPublishedScenarios.vue'
 import { createSupportRequestId, customerServiceRequest } from '../api/index.js'
 
 const staffKey = 'candoit-support-staff'
@@ -51,6 +52,12 @@ const visibleRules = computed(() => {
   }) || []
 })
 const titlesByRule = computed(() => new Map(catalog.value?.versions.map(rule => [rule.id, rule.title])))
+const publishedScenarioSources = computed(() => {
+  const base = preview.value?.previous
+  if (!base) return []
+  return catalog.value?.versions.filter(rule => rule.publication?.batch_run_id &&
+    rule.topic === base.topic && rule.product === base.product && rule.channel === base.channel) || []
+})
 const visibleDrafts = computed(() => {
   const query = draftQuery.value.trim().toLowerCase()
   return catalog.value?.drafts.filter(item => {
@@ -559,6 +566,9 @@ function timeLabel(value) {
             <SupportDraftHistory :key="JSON.stringify([preview.draft.id, preview.draft_sha256, preview.state])"
               :draft-id="preview.draft.id" :draft-hash="preview.draft_sha256" :published-id="preview.draft.published_id"
               :request="request" :perform="perform" :format-time="timeLabel" :busy="busy" @reuse-body="reuseDraftBody" />
+            <SupportPublishedScenarios v-if="preview.impact?.publishable && publishedScenarioSources.length"
+              :key="`published-scenarios-${preview.draft_sha256}`" :sources="publishedScenarioSources"
+              :products="products" :channels="channels" :busy="busy" :request="request" :perform="perform" />
             <SupportDraftReplay v-if="preview.impact?.publishable" ref="draftReplay" :key="`replay-${preview.draft_sha256}`"
               :draft-id="preview.draft.id" :draft-hash="preview.draft_sha256" :as-of="draftEvaluationDate"
               :topic="preview.previous.topic"
