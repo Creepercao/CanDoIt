@@ -15,7 +15,7 @@ const props = defineProps({
   perform: { type: Function, required: true },
   busy: Boolean,
 })
-const emit = defineEmits(['select-date', 'download-report'])
+const emit = defineEmits(['select-date', 'download-report', 'open-version'])
 
 const buyer = ref('a')
 const product = ref(props.initialProduct)
@@ -205,6 +205,11 @@ async function setScenarioArchived(scenario, archived) {
           <p><strong>{{ scenario.name }}</strong> <span class="meta">{{ scenario.as_of }} · {{ scenario.questions.length }} 轮</span></p>
           <p class="meta">顾客 {{ scenario.buyer.toUpperCase() }} · {{ products[scenario.product] }} · {{ channels[scenario.channel] }}
             <span v-if="scenario.saved_draft_sha256 !== draftHash"> · 草稿已修订</span>
+          </p>
+          <p v-if="scenario.imported_from" class="meta">
+            <button type="button" :disabled="busy" @click="emit('open-version', scenario.imported_from.version_id)">
+              查看来源发布记录 #{{ scenario.imported_from.run_id }}
+            </button>
           </p>
           <div v-if="!scenario.archived_at" class="scope">
             <label class="archive-toggle">
