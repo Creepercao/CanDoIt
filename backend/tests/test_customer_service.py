@@ -1183,6 +1183,36 @@ def test_publish_batch_requires_current_draft_and_catalog(api):
         "scenarios": [{"id": scenario["id"], "name": "商城满赠", "as_of": "2026-11-24",
                        "buyer": "a", "product": "cream", "channel": "web", "questions": ["当前活动有什么赠品？"]}],
     }
+    successor = f"{root}/{replacement['draft']['id']}"
+    restored = api.post(root, headers=operator, json={
+        "base_rule_id": api.get(successor, headers=operator).json()["published"]["id"],
+        "source_rule_id": version, "starts_at": "2026-11-26", "body": model["body"],
+    }).json()
+    destination = f"{root}/{restored['draft']['id']}/quality/scenarios"
+    imported_path = f"{destination}/import/{version}"
+    request = {"draft_sha256": restored["draft_sha256"], "scenario_ids": [scenario["id"]]}
+    assert api.post(imported_path, json=request).status_code == 401
+    assert api.post(imported_path, headers=operator, json={**request, "draft_sha256": "0" * 64}).status_code == 409
+    mismatched = api.post(root, headers=operator, json={
+        **model, "base_rule_id": "returns-web",
+    }).json()
+    assert api.post(f"{root}/{mismatched['draft']['id']}/quality/scenarios/import/{version}", headers=operator,
+                    json={**request, "draft_sha256": mismatched["draft_sha256"]}).status_code == 409
+    assert api.post(imported_path, headers=operator, json={
+        **request, "scenario_ids": [scenario["id"], uuid4().hex],
+    }).status_code == 404
+    assert api.get(destination, headers=operator).json() == []
+    assert api.post(destination, headers=operator, json={
+        "draft_sha256": restored["draft_sha256"], "name": "商城满赠", "questions": ["另一道题"],
+    }).status_code == 201
+    added = api.post(imported_path, headers=operator, json=request).json()
+    assert added["created"] == 1
+    copied, = added["scenarios"]
+    assert copied["name"] == "商城满赠 (2)" and copied["id"] != scenario["id"]
+    assert copied["as_of"] == "2026-11-24" and copied["questions"] == scenario["questions"]
+    assert api.post(imported_path, headers=operator, json=request).json() == {"created": 0, "scenarios": [copied]}
+    assert api.post(f"{destination}/{copied['id']}/replay", headers=operator,
+                    json={"draft_sha256": restored["draft_sha256"]}).json()["evaluation_date"] == copied["as_of"]
 
 
 def test_boundary_report_exports_reviewed_result_and_rejects_a_new_catalog(api):

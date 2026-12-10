@@ -461,6 +461,19 @@ def save_draft_scenario(draft_id: UUID, request: SaveDraftScenario, staff: Staff
         raise HTTPException(409, str(exc)) from exc
 
 
+@router.post("/staff/rules/drafts/{draft_id}/quality/scenarios/import/{version_id}")
+def import_published_scenarios(draft_id: UUID, version_id: Annotated[str, ApiPath(min_length=1, max_length=64)],
+                               request: ReplayDraftScenarios, staff: Staff):
+    try:
+        return staff.store.import_published_scenarios(
+            draft_id.hex, request.draft_sha256, version_id, [item.hex for item in request.scenario_ids],
+        )
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
 def scenario_replay_snapshot(draft_id, scenario_ids, staff):
     try:
         return staff.store.draft_scenarios_replay(draft_id.hex, [scenario_id.hex for scenario_id in scenario_ids])

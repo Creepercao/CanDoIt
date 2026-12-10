@@ -12,7 +12,7 @@ import secrets
 import sqlite3
 from textwrap import dedent, indent
 import unicodedata
-from uuid import uuid4
+from uuid import UUID, uuid4, uuid5
 
 from backend.chunking import prepare_document
 from backend.hierarchy import HierarchyView, _payload, _snapshot_id
@@ -1072,6 +1072,51 @@ class SupportStore:
                 db.execute("DELETE FROM support_rule_draft_scenario_archives WHERE scenario_id = ?", (scenario_id,))
             return self._get_draft_scenario(db, draft_id, scenario_id)
 
+    def import_published_scenarios(self, draft_id, reviewed_hash, version_id, scenario_ids):
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            draft = self._draft_for_replay(db, draft_id)
+            if self._draft_hash(draft) != reviewed_hash:
+                raise ValueError("草稿已更新，请重新打开后导入。")
+            rules = self._rules(db)
+            base = self._validate_rule_change(rules, draft["base_rule_id"], draft["starts_at"], draft["ends_at"])
+            batch = self._published_rule_batch(db, version_id)
+            if batch is None:
+                raise LookupError("该规则版本没有绑定批量复测。")
+            source = next(rule for rule in rules if rule[0] == version_id)
+            if self._rule_scope(base) != self._rule_scope(source):
+                raise ValueError("只能导入与草稿适用范围一致的规则场景。")
+            run_id, report = batch
+            inputs = {item["id"]: item for item in published_batch_scenario_inputs(report)}
+            if any(scenario_id not in inputs for scenario_id in scenario_ids):
+                raise LookupError("发布附件中找不到所选场景。")
+
+            existing = {row["id"]: row["name"] for row in self._draft_scenario_rows(db, draft_id)}
+            names = set(existing.values())
+            saved_at = datetime.now(timezone.utc).isoformat()
+            copied = []
+            created = 0
+            for source_id in scenario_ids:
+                scenario_id = uuid5(UUID(hex=draft_id), f"{run_id}:{source_id}").hex
+                if scenario_id not in existing:
+                    scenario = inputs[source_id].copy()
+                    del scenario["id"]
+                    original_name = scenario.pop("name")
+                    name = original_name
+                    index = 2
+                    while name in names:
+                        suffix = f" ({index})"
+                        name = f"{original_name[:80 - len(suffix)]}{suffix}"
+                        index += 1
+                    db.execute("""
+                        INSERT INTO support_rule_draft_scenarios (id, draft_id, name, settings, saved_at, saved_draft_sha256)
+                        VALUES (?, ?, ?, ?, ?, ?)
+                    """, (scenario_id, draft_id, name, json.dumps(scenario, ensure_ascii=False), saved_at, reviewed_hash))
+                    names.add(name)
+                    created += 1
+                copied.append(self._get_draft_scenario(db, draft_id, scenario_id))
+            return {"scenarios": copied, "created": created}
+
     def draft_scenarios_replay(self, draft_id, scenario_ids):
         with self.connect() as db:
             db.execute("BEGIN")
@@ -1199,14 +1244,18 @@ class SupportStore:
             row = db.execute("SELECT report FROM support_rule_reviews WHERE version_id = ?", (version_id,)).fetchone()
             return json.loads(row["report"]) if row else None
 
+    @staticmethod
+    def _published_rule_batch(db, version_id):
+        row = db.execute("""
+            SELECT run.id, run.report FROM support_rule_publication_batches publication
+            JOIN support_rule_draft_batch_runs run ON run.id = publication.run_id
+            WHERE publication.version_id = ?
+        """, (version_id,)).fetchone()
+        return (row["id"], json.loads(row["report"])) if row else None
+
     def get_published_rule_batch(self, version_id):
         with self.connect() as db:
-            row = db.execute("""
-                SELECT run.id, run.report FROM support_rule_publication_batches publication
-                JOIN support_rule_draft_batch_runs run ON run.id = publication.run_id
-                WHERE publication.version_id = ?
-            """, (version_id,)).fetchone()
-            return (row["id"], json.loads(row["report"])) if row else None
+            return self._published_rule_batch(db, version_id)
 
     def record_quality(self, report):
         with self.connect() as db:
