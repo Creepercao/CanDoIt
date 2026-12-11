@@ -41,19 +41,21 @@ function importPath() {
   return `/rules/drafts/${props.draftId}/quality/scenarios/import/${manifest.value.version_id}`
 }
 
+function importPayload() {
+  return { draft_sha256: props.draftHash, scenario_ids: selectedIds.value, date_mode: dateMode.value }
+}
+
 async function previewDates() {
   await props.perform(async () => {
     datePreview.value = null
-    datePreview.value = await props.request(`${importPath()}/preview`, 'post', {
-      draft_sha256: props.draftHash, scenario_ids: selectedIds.value, date_mode: dateMode.value,
-    })
+    datePreview.value = await props.request(`${importPath()}/preview`, 'post', importPayload())
   })
 }
 
 async function importSelected() {
   let imported
   await props.perform(async () => {
-    imported = await props.request(importPath(), 'post', { draft_sha256: props.draftHash, scenario_ids: selectedIds.value })
+    imported = await props.request(importPath(), 'post', importPayload())
     notice.value = `已导入 ${imported.scenarios.length} 个场景，本次新增 ${imported.created} 个。`
   })
   if (imported) emit('imported', imported.scenarios.map(scenario => scenario.id))
@@ -108,8 +110,8 @@ async function importSelected() {
           </li>
         </ul>
       </section>
-      <button type="button" :disabled="busy || !selectedIds.length || dateMode === 'shift'"
-        @click="importSelected">导入所选场景</button>
+      <button type="button" :disabled="busy || !selectedIds.length || (dateMode === 'shift' && !datePreview)"
+        @click="importSelected">{{ dateMode === 'shift' ? '导入平移后的场景' : '导入所选场景' }}</button>
       <p v-if="notice" role="status" class="meta">{{ notice }}</p>
     </template>
   </details>
