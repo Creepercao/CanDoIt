@@ -10,6 +10,9 @@ const replyLabels = {
 
 <template>
   <p role="status">{{ result.evaluation_date }} 试跑 {{ result.turns.length }} 轮，{{ result.changed_turns }} 轮有变化。</p>
+  <p v-if="result.scenario?.imported_from?.original_as_of" class="meta">
+    原模拟日期 {{ result.scenario.imported_from.original_as_of }}
+  </p>
   <p v-if="result.new_handoffs" class="warning">草稿新增转人工 {{ result.new_handoffs }} 轮。</p>
   <ol>
     <li v-for="(turn, index) in result.turns" :key="index" class="turn">

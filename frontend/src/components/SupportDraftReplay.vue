@@ -207,6 +207,7 @@ async function setScenarioArchived(scenario, archived) {
             <span v-if="scenario.saved_draft_sha256 !== draftHash"> · 草稿已修订</span>
           </p>
           <p v-if="scenario.imported_from" class="meta">
+            <span v-if="scenario.imported_from.original_as_of">原模拟日期 {{ scenario.imported_from.original_as_of }} · </span>
             <button type="button" :disabled="busy" @click="emit('open-version', scenario.imported_from.version_id)">
               查看来源发布记录 #{{ scenario.imported_from.run_id }}
             </button>
