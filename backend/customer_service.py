@@ -1135,6 +1135,8 @@ class SupportStore:
                     scenario["imported_from"] = {
                         "version_id": version_id, "run_id": run_id, "scenario_id": source_id,
                     }
+                    if target_date != planned["as_of"]:
+                        scenario["imported_from"]["original_as_of"] = planned["as_of"]
                     name = original_name
                     index = 2
                     while name in names:

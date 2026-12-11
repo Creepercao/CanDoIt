@@ -1234,6 +1234,7 @@ def test_publish_batch_requires_current_draft_and_catalog(api):
     shifted_scenario, = shifted["scenarios"]
     assert shifted["created"] == 1 and shifted_scenario["id"] != copied["id"]
     assert shifted_scenario["as_of"] == "2026-11-26" and shifted_scenario["questions"] == copied["questions"]
+    assert shifted_scenario["imported_from"] == {**copied["imported_from"], "original_as_of": "2026-11-24"}
     assert api.post(imported_path, headers=operator, json=shifted_request).json() == {
         "created": 0, "scenarios": [shifted_scenario],
     }
@@ -1241,6 +1242,50 @@ def test_publish_batch_requires_current_draft_and_catalog(api):
                         json={"draft_sha256": restored["draft_sha256"]}).json()
     assert replayed["evaluation_date"] == shifted_scenario["as_of"]
     assert "569" in replayed["turns"][0]["proposed"]["text"]
+    shifted_payload = {**request, "scenario_ids": [shifted_scenario["id"]]}
+    shifted_batch = api.post(destination + "/batch", headers=operator, json=shifted_payload).json()
+    shifted_report = api.post(destination + "/batch/report", headers=operator, json={
+        **shifted_payload, "batch_sha256": shifted_batch["batch_sha256"],
+    }).text
+    assert "原模拟日期 2026-11-24" in shifted_report and "2026-11-26" in shifted_report
+
+
+def test_shifted_scenario_import_keeps_offsets_and_rejects_overflow(api):
+    operator = staff_session(api)
+    root = PREFIX + "/staff/rules/drafts"
+    model = {"base_rule_id": "gift-nov-current", "starts_at": "2026-11-24", "body": "实付满 569 元赠旅行装。"}
+    source = api.post(root, headers=operator, json=model).json()
+    path = f"{root}/{source['draft']['id']}"
+    source_hash = source["draft_sha256"]
+    scenarios = [
+        api.post(path + "/quality/scenarios", headers=operator, json={
+            "draft_sha256": source_hash, "as_of": day, "name": name, "questions": ["当前活动有什么赠品？"],
+        }).json()
+        for day, name in [("2026-11-23", "生效前"), ("2026-11-26", "生效后")]
+    ]
+    selection = {"scenario_ids": [item["id"] for item in scenarios]}
+    batch_input = {**selection, "draft_sha256": source_hash}
+    batch_path = path + "/quality/scenarios/batch"
+    report = api.post(batch_path, headers=operator, json=batch_input).json()
+    batch = api.post(batch_path + "/save", headers=operator, json={**batch_input, "batch_sha256": report["batch_sha256"]}).json()
+    release = api.post(path + "/publish", headers=operator, json={"draft_sha256": source_hash, "batch_run_id": batch["id"]})
+    version = release.json()["published"]["id"]
+    target = api.post(root, headers=operator, json={**model, "base_rule_id": version, "starts_at": "2026-12-01"}).json()
+    target_path = f"{root}/{target['draft']['id']}"
+    scenarios_path = target_path + "/quality/scenarios"
+    import_path = f"{scenarios_path}/import/{version}"
+    payload = {**selection, "draft_sha256": target["draft_sha256"], "date_mode": "shift"}
+    review = api.post(import_path + "/preview", headers=operator, json=payload).json()
+    assert [item["target_as_of"] for item in review["scenarios"]] == ["2026-11-30", "2026-12-03"]
+    updated = api.patch(target_path, headers=operator, json={
+        **model, "base_rule_id": version, "starts_at": "9999-12-31", "draft_sha256": target["draft_sha256"],
+    })
+    assert updated.status_code == 200
+    assert api.post(import_path, headers=operator, json=payload).status_code == 409
+    payload["draft_sha256"] = updated.json()["draft_sha256"]
+    assert api.post(import_path + "/preview", headers=operator, json=payload).status_code == 409
+    assert api.post(import_path, headers=operator, json=payload).status_code == 409
+    assert api.get(scenarios_path, headers=operator).json() == []
 
 
 def test_boundary_report_exports_reviewed_result_and_rejects_a_new_catalog(api):

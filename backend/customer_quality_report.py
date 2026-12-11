@@ -30,6 +30,8 @@ def render_scenario_batch_report(report):
         origin = result["scenario"].get("imported_from")
         if origin:
             lines += [f"来源规则 {_cell(origin['version_id'])} · 发布复测 #{origin['run_id']}", ""]
+            if "original_as_of" in origin:
+                lines += [f"原模拟日期 {_cell(origin['original_as_of'])}", ""]
         rows = []
         for turn in result["turns"]:
             change = "新增转人工" if turn["new_handoff"] else REPLAY_CHANGES[turn["change"]]
