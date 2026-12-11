@@ -1,5 +1,5 @@
 <script setup>
-import { ref } from 'vue'
+import { ref, watch } from 'vue'
 
 const props = defineProps({
   draftId: { type: String, required: true },
@@ -17,6 +17,13 @@ const versionId = ref(props.sources[0]?.id || '')
 const manifest = ref(null)
 const selectedIds = ref([])
 const notice = ref('')
+const dateMode = ref('keep')
+const datePreview = ref(null)
+
+watch([selectedIds, dateMode, manifest], () => {
+  datePreview.value = null
+  notice.value = ''
+})
 
 function clearSelection() {
   selectedIds.value = []
@@ -30,11 +37,23 @@ async function loadScenarios() {
   })
 }
 
+function importPath() {
+  return `/rules/drafts/${props.draftId}/quality/scenarios/import/${manifest.value.version_id}`
+}
+
+async function previewDates() {
+  await props.perform(async () => {
+    datePreview.value = null
+    datePreview.value = await props.request(`${importPath()}/preview`, 'post', {
+      draft_sha256: props.draftHash, scenario_ids: selectedIds.value, date_mode: dateMode.value,
+    })
+  })
+}
+
 async function importSelected() {
   let imported
   await props.perform(async () => {
-    const path = `/rules/drafts/${props.draftId}/quality/scenarios/import/${manifest.value.version_id}`
-    imported = await props.request(path, 'post', { draft_sha256: props.draftHash, scenario_ids: selectedIds.value })
+    imported = await props.request(importPath(), 'post', { draft_sha256: props.draftHash, scenario_ids: selectedIds.value })
     notice.value = `已导入 ${imported.scenarios.length} 个场景，本次新增 ${imported.created} 个。`
   })
   if (imported) emit('imported', imported.scenarios.map(scenario => scenario.id))
@@ -71,8 +90,26 @@ async function importSelected() {
           </details>
         </li>
       </ul>
-      <p class="meta">导入会保留原模拟日期、顾客、商品、渠道和问句。</p>
-      <button type="button" :disabled="busy || !selectedIds.length" @click="importSelected">导入所选场景</button>
+      <div class="source">
+        <label>模拟日期
+          <select v-model="dateMode" :disabled="busy">
+            <option value="keep">保留原日期</option>
+            <option value="shift">按生效日平移</option>
+          </select>
+        </label>
+        <button v-if="dateMode === 'shift'" type="button" :disabled="busy || !selectedIds.length"
+          @click="previewDates">预览平移日期</button>
+      </div>
+      <section v-if="datePreview" aria-label="模拟日期预览">
+        <p class="meta">来源生效日 {{ datePreview.source_starts_at }} · 草稿生效日 {{ datePreview.draft_starts_at }}</p>
+        <ul>
+          <li v-for="scenario in datePreview.scenarios" :key="scenario.id">
+            {{ scenario.name }} · {{ scenario.as_of }} → {{ scenario.target_as_of }}
+          </li>
+        </ul>
+      </section>
+      <button type="button" :disabled="busy || !selectedIds.length || dateMode === 'shift'"
+        @click="importSelected">导入所选场景</button>
       <p v-if="notice" role="status" class="meta">{{ notice }}</p>
     </template>
   </details>
