@@ -1191,6 +1191,16 @@ def test_publish_batch_requires_current_draft_and_catalog(api):
     destination = f"{root}/{restored['draft']['id']}/quality/scenarios"
     imported_path = f"{destination}/import/{version}"
     request = {"draft_sha256": restored["draft_sha256"], "scenario_ids": [scenario["id"]]}
+    shifted_request = {**request, "date_mode": "shift"}
+    date_preview = imported_path + "/preview"
+    assert api.post(date_preview, json=shifted_request).status_code == 401
+    assert api.post(date_preview, headers=operator, json=shifted_request).json() == {
+        "run_id": third, "source_starts_at": "2026-11-24", "draft_starts_at": "2026-11-26",
+        "scenarios": [{"id": scenario["id"], "name": "商城满赠", "as_of": "2026-11-24",
+                       "target_as_of": "2026-11-26"}],
+    }
+    keep_preview = api.post(date_preview, headers=operator, json=request).json()
+    assert keep_preview["scenarios"][0]["target_as_of"] == scenario["as_of"]
     assert api.post(imported_path, json=request).status_code == 401
     assert api.post(imported_path, headers=operator, json={**request, "draft_sha256": "0" * 64}).status_code == 409
     mismatched = api.post(root, headers=operator, json={

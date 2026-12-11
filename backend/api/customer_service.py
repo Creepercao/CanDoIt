@@ -122,6 +122,10 @@ class ReviewedDraftScenarioBatch(ReplayDraftScenarios):
     batch_sha256: DraftHash
 
 
+class ImportPublishedScenarios(ReplayDraftScenarios):
+    date_mode: Literal["keep", "shift"] = "keep"
+
+
 class ArchiveDraftScenario(BaseModel):
     archived: bool
 
@@ -455,6 +459,19 @@ def save_draft_scenario(draft_id: UUID, request: SaveDraftScenario, staff: Staff
     settings = request.model_dump(mode="json", exclude={"draft_sha256", "name"})
     try:
         return staff.store.save_draft_scenario(draft_id.hex, request.draft_sha256, request.name, settings)
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+@router.post("/staff/rules/drafts/{draft_id}/quality/scenarios/import/{version_id}/preview")
+def preview_published_scenario_import(draft_id: UUID, version_id: Annotated[str, ApiPath(min_length=1, max_length=64)],
+                                      request: ImportPublishedScenarios, staff: Staff):
+    try:
+        return staff.store.preview_published_scenario_import(
+            draft_id.hex, request.draft_sha256, version_id, [item.hex for item in request.scenario_ids], request.date_mode,
+        )
     except LookupError as exc:
         raise HTTPException(404, str(exc)) from exc
     except ValueError as exc:

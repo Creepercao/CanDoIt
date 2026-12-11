@@ -1072,35 +1072,61 @@ class SupportStore:
                 db.execute("DELETE FROM support_rule_draft_scenario_archives WHERE scenario_id = ?", (scenario_id,))
             return self._get_draft_scenario(db, draft_id, scenario_id)
 
+    def _scenario_import_plan(self, db, draft_id, reviewed_hash, version_id, scenario_ids, date_mode):
+        draft = self._draft_for_replay(db, draft_id)
+        if self._draft_hash(draft) != reviewed_hash:
+            raise ValueError("草稿已更新，请重新打开后导入。")
+        rules = self._rules(db)
+        base = self._validate_rule_change(rules, draft["base_rule_id"], draft["starts_at"], draft["ends_at"])
+        batch = self._published_rule_batch(db, version_id)
+        if batch is None:
+            raise LookupError("该规则版本没有绑定批量复测。")
+        source = next(rule for rule in rules if rule[0] == version_id)
+        if self._rule_scope(base) != self._rule_scope(source):
+            raise ValueError("只能导入与草稿适用范围一致的规则场景。")
+        run_id, report = batch
+        inputs = {item["id"]: item for item in published_batch_scenario_inputs(report)}
+        if any(scenario_id not in inputs for scenario_id in scenario_ids):
+            raise LookupError("发布附件中找不到所选场景。")
+        source_start = date.fromisoformat(source[5])
+        draft_start = date.fromisoformat(draft["starts_at"])
+        offset = draft_start - source_start if date_mode == "shift" else timedelta(0)
+        planned = []
+        for scenario_id in scenario_ids:
+            scenario = inputs[scenario_id]
+            try:
+                target_date = date.fromisoformat(scenario["as_of"]) + offset
+            except OverflowError as exc:
+                raise ValueError("调整后的模拟日期超出可选范围。") from exc
+            planned.append({**scenario, "target_as_of": target_date.isoformat()})
+        return {"run_id": run_id, "source_starts_at": source[5], "draft_starts_at": draft["starts_at"],
+                "scenarios": planned}
+
+    def preview_published_scenario_import(self, draft_id, reviewed_hash, version_id, scenario_ids, date_mode):
+        with self.connect() as db:
+            db.execute("BEGIN")
+            plan = self._scenario_import_plan(db, draft_id, reviewed_hash, version_id, scenario_ids, date_mode)
+            plan["scenarios"] = [{key: scenario[key] for key in ("id", "name", "as_of", "target_as_of")}
+                                 for scenario in plan["scenarios"]]
+            return plan
+
     def import_published_scenarios(self, draft_id, reviewed_hash, version_id, scenario_ids):
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
-            draft = self._draft_for_replay(db, draft_id)
-            if self._draft_hash(draft) != reviewed_hash:
-                raise ValueError("草稿已更新，请重新打开后导入。")
-            rules = self._rules(db)
-            base = self._validate_rule_change(rules, draft["base_rule_id"], draft["starts_at"], draft["ends_at"])
-            batch = self._published_rule_batch(db, version_id)
-            if batch is None:
-                raise LookupError("该规则版本没有绑定批量复测。")
-            source = next(rule for rule in rules if rule[0] == version_id)
-            if self._rule_scope(base) != self._rule_scope(source):
-                raise ValueError("只能导入与草稿适用范围一致的规则场景。")
-            run_id, report = batch
-            inputs = {item["id"]: item for item in published_batch_scenario_inputs(report)}
-            if any(scenario_id not in inputs for scenario_id in scenario_ids):
-                raise LookupError("发布附件中找不到所选场景。")
-
+            plan = self._scenario_import_plan(db, draft_id, reviewed_hash, version_id, scenario_ids, "keep")
+            run_id = plan["run_id"]
             existing = {row["id"]: row["name"] for row in self._draft_scenario_rows(db, draft_id)}
             names = set(existing.values())
             saved_at = datetime.now(timezone.utc).isoformat()
             copied = []
             created = 0
-            for source_id in scenario_ids:
+            for planned in plan["scenarios"]:
+                source_id = planned["id"]
                 scenario_id = uuid5(UUID(hex=draft_id), f"{run_id}:{source_id}").hex
                 if scenario_id not in existing:
-                    scenario = inputs[source_id].copy()
+                    scenario = planned.copy()
                     del scenario["id"]
+                    del scenario["target_as_of"]
                     original_name = scenario.pop("name")
                     scenario["imported_from"] = {
                         "version_id": version_id, "run_id": run_id, "scenario_id": source_id,
