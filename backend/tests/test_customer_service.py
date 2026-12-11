@@ -1230,6 +1230,17 @@ def test_publish_batch_requires_current_draft_and_catalog(api):
         **next_input, "batch_sha256": replayed["batch_sha256"],
     })
     assert f"来源规则 {version} · 发布复测 #{third}" in exported.text
+    shifted = api.post(imported_path, headers=operator, json=shifted_request).json()
+    shifted_scenario, = shifted["scenarios"]
+    assert shifted["created"] == 1 and shifted_scenario["id"] != copied["id"]
+    assert shifted_scenario["as_of"] == "2026-11-26" and shifted_scenario["questions"] == copied["questions"]
+    assert api.post(imported_path, headers=operator, json=shifted_request).json() == {
+        "created": 0, "scenarios": [shifted_scenario],
+    }
+    replayed = api.post(f"{destination}/{shifted_scenario['id']}/replay", headers=operator,
+                        json={"draft_sha256": restored["draft_sha256"]}).json()
+    assert replayed["evaluation_date"] == shifted_scenario["as_of"]
+    assert "569" in replayed["turns"][0]["proposed"]["text"]
 
 
 def test_boundary_report_exports_reviewed_result_and_rejects_a_new_catalog(api):

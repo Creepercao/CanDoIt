@@ -1110,10 +1110,10 @@ class SupportStore:
                                  for scenario in plan["scenarios"]]
             return plan
 
-    def import_published_scenarios(self, draft_id, reviewed_hash, version_id, scenario_ids):
+    def import_published_scenarios(self, draft_id, reviewed_hash, version_id, scenario_ids, date_mode="keep"):
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
-            plan = self._scenario_import_plan(db, draft_id, reviewed_hash, version_id, scenario_ids, "keep")
+            plan = self._scenario_import_plan(db, draft_id, reviewed_hash, version_id, scenario_ids, date_mode)
             run_id = plan["run_id"]
             existing = {row["id"]: row["name"] for row in self._draft_scenario_rows(db, draft_id)}
             names = set(existing.values())
@@ -1122,11 +1122,15 @@ class SupportStore:
             created = 0
             for planned in plan["scenarios"]:
                 source_id = planned["id"]
-                scenario_id = uuid5(UUID(hex=draft_id), f"{run_id}:{source_id}").hex
+                target_date = planned["target_as_of"]
+                identity = f"{run_id}:{source_id}"
+                if target_date != planned["as_of"]:
+                    identity = f"{identity}:{target_date}"
+                scenario_id = uuid5(UUID(hex=draft_id), identity).hex
                 if scenario_id not in existing:
                     scenario = planned.copy()
                     del scenario["id"]
-                    del scenario["target_as_of"]
+                    scenario["as_of"] = scenario.pop("target_as_of")
                     original_name = scenario.pop("name")
                     scenario["imported_from"] = {
                         "version_id": version_id, "run_id": run_id, "scenario_id": source_id,
