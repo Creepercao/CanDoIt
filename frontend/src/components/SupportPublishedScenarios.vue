@@ -108,6 +108,7 @@ async function importSelected() {
           <select v-model="dateMode" :disabled="busy">
             <option value="keep">保留原日期</option>
             <option value="shift">按生效日平移</option>
+            <option value="shift_end">按失效日平移</option>
           </select>
         </label>
         <button type="button" :disabled="busy || !selectedIds.length"
@@ -123,8 +124,8 @@ async function importSelected() {
           </li>
         </ul>
       </section>
-      <button type="button" :disabled="busy || !selectedIds.length || (dateMode === 'shift' && !datePreview)"
-        @click="importSelected">{{ dateMode === 'shift' ? '导入平移后的场景' : '导入所选场景' }}</button>
+      <button type="button" :disabled="busy || !selectedIds.length || (dateMode !== 'keep' && !datePreview)"
+        @click="importSelected">{{ dateMode === 'keep' ? '导入所选场景' : '导入平移后的场景' }}</button>
       <p v-if="notice" role="status" class="meta">{{ notice }}</p>
     </template>
   </details>
