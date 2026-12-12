@@ -20,7 +20,18 @@ const notice = ref('')
 const dateMode = ref('keep')
 const datePreview = ref(null)
 
-watch([selectedIds, dateMode, manifest], () => {
+const boundaryLabels = {
+  before_start: '生效前一天',
+  starts: '生效首日',
+  last_active: '最后有效日',
+  ends: '失效首日',
+}
+
+function formatBoundaries(boundaries) {
+  return boundaries.map(day => boundaryLabels[day]).join('、') || '非边界日'
+}
+
+watch([selectedIds, dateMode, manifest, () => props.draftHash], () => {
   datePreview.value = null
   notice.value = ''
 })
@@ -99,14 +110,16 @@ async function importSelected() {
             <option value="shift">按生效日平移</option>
           </select>
         </label>
-        <button v-if="dateMode === 'shift'" type="button" :disabled="busy || !selectedIds.length"
-          @click="previewDates">预览平移日期</button>
+        <button type="button" :disabled="busy || !selectedIds.length"
+          @click="previewDates">{{ dateMode === 'keep' ? '预览原日期' : '预览平移日期' }}</button>
       </div>
       <section v-if="datePreview" aria-label="模拟日期预览">
-        <p class="meta">来源生效日 {{ datePreview.source_starts_at }} · 草稿生效日 {{ datePreview.draft_starts_at }}</p>
+        <p class="meta">原发布规则 · 生效日 {{ datePreview.source_starts_at }} · 失效日 {{ datePreview.source_ends_at || '未设置' }}</p>
+        <p class="meta">目标草稿 · 生效日 {{ datePreview.draft_starts_at }} · 失效日 {{ datePreview.draft_ends_at || '未设置' }}</p>
         <ul>
           <li v-for="scenario in datePreview.scenarios" :key="scenario.id">
             {{ scenario.name }} · {{ scenario.as_of }} → {{ scenario.target_as_of }}
+            <p class="meta">来源：{{ formatBoundaries(scenario.source_boundaries) }} · 草稿：{{ formatBoundaries(scenario.draft_boundaries) }}</p>
           </li>
         </ul>
       </section>
