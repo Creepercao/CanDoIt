@@ -1130,6 +1130,9 @@ class SupportStore:
                     row["as_of"], plan["source_starts_at"], plan["source_ends_at"])
                 row["draft_boundaries"] = self._scenario_date_boundaries(
                     row["target_as_of"], plan["draft_starts_at"], plan["draft_ends_at"])
+            source_days = {day for row in plan["scenarios"] for day in row["source_boundaries"]}
+            draft_days = {day for row in plan["scenarios"] for day in row["draft_boundaries"]}
+            plan["lost_boundaries"] = sorted(source_days - draft_days)
             return plan
 
     def import_published_scenarios(self, draft_id, reviewed_hash, version_id, scenario_ids, date_mode="keep"):

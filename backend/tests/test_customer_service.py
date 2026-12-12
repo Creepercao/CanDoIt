@@ -1196,12 +1196,13 @@ def test_publish_batch_requires_current_draft_and_catalog(api):
     assert api.post(date_preview, json=shifted_request).status_code == 401
     assert api.post(date_preview, headers=operator, json=shifted_request).json() == {
         "run_id": third, "source_starts_at": "2026-11-24", "draft_starts_at": "2026-11-26",
-        "source_ends_at": None, "draft_ends_at": None,
+        "source_ends_at": None, "draft_ends_at": None, "lost_boundaries": [],
         "scenarios": [{"id": scenario["id"], "name": "商城满赠", "as_of": "2026-11-24",
                        "target_as_of": "2026-11-26", "source_boundaries": ["starts"], "draft_boundaries": ["starts"]}],
     }
     keep_preview = api.post(date_preview, headers=operator, json=request).json()
     assert keep_preview["scenarios"][0]["target_as_of"] == scenario["as_of"]
+    assert keep_preview["lost_boundaries"] == ["starts"]
     for endpoint in (date_preview, imported_path):
         assert api.post(endpoint, headers=operator, json={**request, "date_mode": "shift_end"}).status_code == 409
     assert api.post(imported_path, json=request).status_code == 401
@@ -1291,9 +1292,11 @@ def test_shifted_scenario_import_keeps_offsets_and_rejects_overflow(api):
     payload = {**selection, "draft_sha256": target["draft_sha256"], "date_mode": "shift"}
     review = api.post(import_path + "/preview", headers=operator, json=payload).json()
     assert [item["target_as_of"] for item in review["scenarios"]] == ["2026-11-30", "2026-12-03"]
+    assert review["lost_boundaries"] == ["ends"]
     expiry = {**payload, "date_mode": "shift_end"}
     aligned = api.post(import_path + "/preview", headers=operator, json=expiry).json()
     assert aligned["source_ends_at"] == "2026-11-26"
+    assert aligned["lost_boundaries"] == ["before_start"]
     dates = [item["target_as_of"] for item in aligned["scenarios"]]
     assert dates == ["2026-12-03", "2026-12-06"]
     copied = api.post(import_path, headers=operator, json=expiry).json()
