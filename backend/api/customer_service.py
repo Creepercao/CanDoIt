@@ -123,7 +123,7 @@ class ReviewedDraftScenarioBatch(ReplayDraftScenarios):
 
 
 class ImportPublishedScenarios(ReplayDraftScenarios):
-    date_mode: Literal["keep", "shift"] = "keep"
+    date_mode: Literal["keep", "shift", "shift_end"] = "keep"
 
 
 class ArchiveDraftScenario(BaseModel):

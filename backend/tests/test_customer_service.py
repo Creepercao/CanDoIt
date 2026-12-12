@@ -1202,6 +1202,8 @@ def test_publish_batch_requires_current_draft_and_catalog(api):
     }
     keep_preview = api.post(date_preview, headers=operator, json=request).json()
     assert keep_preview["scenarios"][0]["target_as_of"] == scenario["as_of"]
+    for endpoint in (date_preview, imported_path):
+        assert api.post(endpoint, headers=operator, json={**request, "date_mode": "shift_end"}).status_code == 409
     assert api.post(imported_path, json=request).status_code == 401
     assert api.post(imported_path, headers=operator, json={**request, "draft_sha256": "0" * 64}).status_code == 409
     mismatched = api.post(root, headers=operator, json={
@@ -1261,7 +1263,7 @@ def test_shifted_scenario_import_keeps_offsets_and_rejects_overflow(api):
     operator = staff_session(api)
     root = PREFIX + "/staff/rules/drafts"
     model = {"base_rule_id": "gift-nov-current", "starts_at": "2026-11-24", "body": "实付满 569 元赠旅行装。"}
-    source = api.post(root, headers=operator, json=model).json()
+    source = api.post(root, headers=operator, json={**model, "ends_at": "2026-11-26"}).json()
     path = f"{root}/{source['draft']['id']}"
     source_hash = source["draft_sha256"]
     scenarios = [
@@ -1277,22 +1279,37 @@ def test_shifted_scenario_import_keeps_offsets_and_rejects_overflow(api):
     batch = api.post(batch_path + "/save", headers=operator, json={**batch_input, "batch_sha256": report["batch_sha256"]}).json()
     release = api.post(path + "/publish", headers=operator, json={"draft_sha256": source_hash, "batch_run_id": batch["id"]})
     version = release.json()["published"]["id"]
-    target = api.post(root, headers=operator, json={**model, "base_rule_id": version, "starts_at": "2026-12-01"}).json()
+    successor = api.post(root, headers=operator, json={**model, "base_rule_id": version, "starts_at": "2026-11-25"}).json()
+    latest = api.post(f"{root}/{successor['draft']['id']}/publish", headers=operator,
+                      json={"draft_sha256": successor["draft_sha256"]}).json()["published"]["id"]
+    target = api.post(root, headers=operator, json={
+        **model, "base_rule_id": latest, "starts_at": "2026-12-01", "ends_at": "2026-12-06",
+    }).json()
     target_path = f"{root}/{target['draft']['id']}"
     scenarios_path = target_path + "/quality/scenarios"
     import_path = f"{scenarios_path}/import/{version}"
     payload = {**selection, "draft_sha256": target["draft_sha256"], "date_mode": "shift"}
     review = api.post(import_path + "/preview", headers=operator, json=payload).json()
     assert [item["target_as_of"] for item in review["scenarios"]] == ["2026-11-30", "2026-12-03"]
+    expiry = {**payload, "date_mode": "shift_end"}
+    aligned = api.post(import_path + "/preview", headers=operator, json=expiry).json()
+    assert aligned["source_ends_at"] == "2026-11-26"
+    dates = [item["target_as_of"] for item in aligned["scenarios"]]
+    assert dates == ["2026-12-03", "2026-12-06"]
+    copied = api.post(import_path, headers=operator, json=expiry).json()
+    assert [item["as_of"] for item in copied["scenarios"]] == dates
+    assert api.post(import_path, headers=operator, json=expiry).json()["created"] == 0
     updated = api.patch(target_path, headers=operator, json={
-        **model, "base_rule_id": version, "starts_at": "9999-12-31", "draft_sha256": target["draft_sha256"],
+        **model, "base_rule_id": latest, "starts_at": "9999-12-31", "draft_sha256": target["draft_sha256"],
     })
     assert updated.status_code == 200
     assert api.post(import_path, headers=operator, json=payload).status_code == 409
     payload["draft_sha256"] = updated.json()["draft_sha256"]
     assert api.post(import_path + "/preview", headers=operator, json=payload).status_code == 409
     assert api.post(import_path, headers=operator, json=payload).status_code == 409
-    assert api.get(scenarios_path, headers=operator).json() == []
+    assert {row["id"] for row in api.get(scenarios_path, headers=operator).json()} == {
+        row["id"] for row in copied["scenarios"]
+    }
 
 
 def test_boundary_report_exports_reviewed_result_and_rejects_a_new_catalog(api):

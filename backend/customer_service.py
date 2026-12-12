@@ -1090,7 +1090,13 @@ class SupportStore:
             raise LookupError("发布附件中找不到所选场景。")
         source_start = date.fromisoformat(source[5])
         draft_start = date.fromisoformat(draft["starts_at"])
+        # Later publications can shorten the catalog entry. Replay uses the window originally tested.
+        original_end = db.execute("SELECT ends_at FROM support_rule_versions WHERE id = ?", (version_id,)).fetchone()[0]
         offset = draft_start - source_start if date_mode == "shift" else timedelta(0)
+        if date_mode == "shift_end":
+            if not original_end or not draft["ends_at"]:
+                raise ValueError("按失效日平移需要来源规则和目标草稿都设置失效日。")
+            offset = date.fromisoformat(draft["ends_at"]) - date.fromisoformat(original_end)
         planned = []
         for scenario_id in scenario_ids:
             scenario = inputs[scenario_id]
@@ -1099,8 +1105,6 @@ class SupportStore:
             except OverflowError as exc:
                 raise ValueError("调整后的模拟日期超出可选范围。") from exc
             planned.append({**scenario, "target_as_of": target_date.isoformat()})
-        # Later publications can shorten the catalog entry. Replay uses the window originally tested.
-        original_end = db.execute("SELECT ends_at FROM support_rule_versions WHERE id = ?", (version_id,)).fetchone()[0]
         return {"run_id": run_id, "source_starts_at": source[5], "source_ends_at": original_end,
                 "draft_starts_at": draft["starts_at"], "draft_ends_at": draft["ends_at"],
                 "scenarios": planned}
