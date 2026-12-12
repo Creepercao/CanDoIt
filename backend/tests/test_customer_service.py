@@ -1196,8 +1196,9 @@ def test_publish_batch_requires_current_draft_and_catalog(api):
     assert api.post(date_preview, json=shifted_request).status_code == 401
     assert api.post(date_preview, headers=operator, json=shifted_request).json() == {
         "run_id": third, "source_starts_at": "2026-11-24", "draft_starts_at": "2026-11-26",
+        "source_ends_at": None, "draft_ends_at": None,
         "scenarios": [{"id": scenario["id"], "name": "商城满赠", "as_of": "2026-11-24",
-                       "target_as_of": "2026-11-26"}],
+                       "target_as_of": "2026-11-26", "source_boundaries": ["starts"], "draft_boundaries": ["starts"]}],
     }
     keep_preview = api.post(date_preview, headers=operator, json=request).json()
     assert keep_preview["scenarios"][0]["target_as_of"] == scenario["as_of"]
@@ -1248,6 +1249,12 @@ def test_publish_batch_requires_current_draft_and_catalog(api):
         **shifted_payload, "batch_sha256": shifted_batch["batch_sha256"],
     }).text
     assert "原模拟日期 2026-11-24" in shifted_report and "2026-11-26" in shifted_report
+
+
+def test_one_day_rule_marks_first_and_last_active_day_without_date_overflow():
+    markers = SupportStore._scenario_date_boundaries
+    assert markers("0001-01-01", "0001-01-01", "0001-01-02") == ["starts", "last_active"]
+    assert markers("9999-12-31", "9999-12-30", "9999-12-31") == ["ends"]
 
 
 def test_shifted_scenario_import_keeps_offsets_and_rejects_overflow(api):

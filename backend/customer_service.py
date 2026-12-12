@@ -1099,8 +1099,21 @@ class SupportStore:
             except OverflowError as exc:
                 raise ValueError("调整后的模拟日期超出可选范围。") from exc
             planned.append({**scenario, "target_as_of": target_date.isoformat()})
-        return {"run_id": run_id, "source_starts_at": source[5], "draft_starts_at": draft["starts_at"],
+        # Later publications can shorten the catalog entry. Replay uses the window originally tested.
+        original_end = db.execute("SELECT ends_at FROM support_rule_versions WHERE id = ?", (version_id,)).fetchone()[0]
+        return {"run_id": run_id, "source_starts_at": source[5], "source_ends_at": original_end,
+                "draft_starts_at": draft["starts_at"], "draft_ends_at": draft["ends_at"],
                 "scenarios": planned}
+
+    @staticmethod
+    def _scenario_date_boundaries(as_of, starts_at, ends_at):
+        day = date.fromisoformat(as_of)
+        start_delta = (day - date.fromisoformat(starts_at)).days
+        end_delta = (day - date.fromisoformat(ends_at)).days if ends_at else None
+        return [name for name, matches in (
+            ("before_start", start_delta == -1), ("starts", start_delta == 0),
+            ("last_active", end_delta == -1), ("ends", end_delta == 0),
+        ) if matches]
 
     def preview_published_scenario_import(self, draft_id, reviewed_hash, version_id, scenario_ids, date_mode):
         with self.connect() as db:
@@ -1108,6 +1121,11 @@ class SupportStore:
             plan = self._scenario_import_plan(db, draft_id, reviewed_hash, version_id, scenario_ids, date_mode)
             plan["scenarios"] = [{key: scenario[key] for key in ("id", "name", "as_of", "target_as_of")}
                                  for scenario in plan["scenarios"]]
+            for row in plan["scenarios"]:
+                row["source_boundaries"] = self._scenario_date_boundaries(
+                    row["as_of"], plan["source_starts_at"], plan["source_ends_at"])
+                row["draft_boundaries"] = self._scenario_date_boundaries(
+                    row["target_as_of"], plan["draft_starts_at"], plan["draft_ends_at"])
             return plan
 
     def import_published_scenarios(self, draft_id, reviewed_hash, version_id, scenario_ids, date_mode="keep"):
