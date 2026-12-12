@@ -117,6 +117,9 @@ async function importSelected() {
       <section v-if="datePreview" aria-label="模拟日期预览">
         <p class="meta">原发布规则 · 生效日 {{ datePreview.source_starts_at }} · 失效日 {{ datePreview.source_ends_at || '未设置' }}</p>
         <p class="meta">目标草稿 · 生效日 {{ datePreview.draft_starts_at }} · 失效日 {{ datePreview.draft_ends_at || '未设置' }}</p>
+        <p v-if="datePreview.lost_boundaries.length" role="status">
+          所选场景导入后将不再覆盖：{{ formatBoundaries(datePreview.lost_boundaries) }}。
+        </p>
         <ul>
           <li v-for="scenario in datePreview.scenarios" :key="scenario.id">
             {{ scenario.name }} · {{ scenario.as_of }} → {{ scenario.target_as_of }}
