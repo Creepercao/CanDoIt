@@ -1072,7 +1072,7 @@ class SupportStore:
                 db.execute("DELETE FROM support_rule_draft_scenario_archives WHERE scenario_id = ?", (scenario_id,))
             return self._get_draft_scenario(db, draft_id, scenario_id)
 
-    def _scenario_import_plan(self, db, draft_id, reviewed_hash, version_id, scenario_ids, date_mode):
+    def _scenario_import_plan(self, db, draft_id, reviewed_hash, version_id, scenario_ids, date_mode, overrides=None):
         draft = self._draft_for_replay(db, draft_id)
         if self._draft_hash(draft) != reviewed_hash:
             raise ValueError("草稿已更新，请重新打开后导入。")
@@ -1092,16 +1092,20 @@ class SupportStore:
         draft_start = date.fromisoformat(draft["starts_at"])
         # Later publications can shorten the catalog entry. Replay uses the window originally tested.
         original_end = db.execute("SELECT ends_at FROM support_rule_versions WHERE id = ?", (version_id,)).fetchone()[0]
-        offset = draft_start - source_start if date_mode == "shift" else timedelta(0)
-        if date_mode == "shift_end":
-            if not original_end or not draft["ends_at"]:
-                raise ValueError("按失效日平移需要来源规则和目标草稿都设置失效日。")
-            offset = date.fromisoformat(draft["ends_at"]) - date.fromisoformat(original_end)
+        overrides = overrides or {}
+        if overrides.keys() - set(scenario_ids):
+            raise ValueError("只能调整已选场景的日期。")
+        offsets = {"keep": timedelta(0), "shift": draft_start - source_start}
+        if original_end and draft["ends_at"]:
+            offsets["shift_end"] = date.fromisoformat(draft["ends_at"]) - date.fromisoformat(original_end)
         planned = []
         for scenario_id in scenario_ids:
             scenario = inputs[scenario_id]
+            mode = overrides.get(scenario_id, date_mode)
+            if mode not in offsets:
+                raise ValueError("按失效日平移需要来源规则和目标草稿都设置失效日。")
             try:
-                target_date = date.fromisoformat(scenario["as_of"]) + offset
+                target_date = date.fromisoformat(scenario["as_of"]) + offsets[mode]
             except OverflowError as exc:
                 raise ValueError("调整后的模拟日期超出可选范围。") from exc
             planned.append({**scenario, "target_as_of": target_date.isoformat()})
@@ -1119,10 +1123,10 @@ class SupportStore:
             ("last_active", end_delta == -1), ("ends", end_delta == 0),
         ) if matches]
 
-    def preview_published_scenario_import(self, draft_id, reviewed_hash, version_id, scenario_ids, date_mode):
+    def preview_published_scenario_import(self, draft_id, reviewed_hash, version_id, scenario_ids, date_mode, overrides=None):
         with self.connect() as db:
             db.execute("BEGIN")
-            plan = self._scenario_import_plan(db, draft_id, reviewed_hash, version_id, scenario_ids, date_mode)
+            plan = self._scenario_import_plan(db, draft_id, reviewed_hash, version_id, scenario_ids, date_mode, overrides)
             plan["scenarios"] = [{key: scenario[key] for key in ("id", "name", "as_of", "target_as_of")}
                                  for scenario in plan["scenarios"]]
             for row in plan["scenarios"]:
@@ -1135,10 +1139,10 @@ class SupportStore:
             plan["lost_boundaries"] = sorted(source_days - draft_days)
             return plan
 
-    def import_published_scenarios(self, draft_id, reviewed_hash, version_id, scenario_ids, date_mode="keep"):
+    def import_published_scenarios(self, draft_id, reviewed_hash, version_id, scenario_ids, date_mode="keep", overrides=None):
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
-            plan = self._scenario_import_plan(db, draft_id, reviewed_hash, version_id, scenario_ids, date_mode)
+            plan = self._scenario_import_plan(db, draft_id, reviewed_hash, version_id, scenario_ids, date_mode, overrides)
             run_id = plan["run_id"]
             existing = {row["id"]: row["name"] for row in self._draft_scenario_rows(db, draft_id)}
             names = set(existing.values())
