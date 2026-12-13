@@ -1130,6 +1130,7 @@ class SupportStore:
             plan["scenarios"] = [{key: scenario[key] for key in ("id", "name", "as_of", "target_as_of")}
                                  for scenario in plan["scenarios"]]
             for row in plan["scenarios"]:
+                row["date_mode"] = (overrides or {}).get(row["id"], date_mode)
                 row["source_boundaries"] = self._scenario_date_boundaries(
                     row["as_of"], plan["source_starts_at"], plan["source_ends_at"])
                 row["draft_boundaries"] = self._scenario_date_boundaries(

@@ -19,6 +19,7 @@ const selectedIds = ref([])
 const notice = ref('')
 const dateMode = ref('keep')
 const datePreview = ref(null)
+const dateModeLabels = { keep: '保留原日期', shift: '按生效日平移', shift_end: '按失效日平移' }
 
 const boundaryLabels = {
   before_start: '生效前一天',
@@ -106,9 +107,7 @@ async function importSelected() {
       <div class="source">
         <label>模拟日期
           <select v-model="dateMode" :disabled="busy">
-            <option value="keep">保留原日期</option>
-            <option value="shift">按生效日平移</option>
-            <option value="shift_end">按失效日平移</option>
+            <option v-for="(label, mode) in dateModeLabels" :key="mode" :value="mode">{{ label }}</option>
           </select>
         </label>
         <button type="button" :disabled="busy || !selectedIds.length"
@@ -123,6 +122,7 @@ async function importSelected() {
         <ul>
           <li v-for="scenario in datePreview.scenarios" :key="scenario.id">
             {{ scenario.name }} · {{ scenario.as_of }} → {{ scenario.target_as_of }}
+            <span class="meta">（{{ dateModeLabels[scenario.date_mode] }}）</span>
             <p class="meta">来源：{{ formatBoundaries(scenario.source_boundaries) }} · 草稿：{{ formatBoundaries(scenario.draft_boundaries) }}</p>
           </li>
         </ul>

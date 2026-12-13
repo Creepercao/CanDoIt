@@ -1198,7 +1198,8 @@ def test_publish_batch_requires_current_draft_and_catalog(api):
         "run_id": third, "source_starts_at": "2026-11-24", "draft_starts_at": "2026-11-26",
         "source_ends_at": None, "draft_ends_at": None, "lost_boundaries": [],
         "scenarios": [{"id": scenario["id"], "name": "商城满赠", "as_of": "2026-11-24",
-                       "target_as_of": "2026-11-26", "source_boundaries": ["starts"], "draft_boundaries": ["starts"]}],
+                       "target_as_of": "2026-11-26", "date_mode": "shift",
+                       "source_boundaries": ["starts"], "draft_boundaries": ["starts"]}],
     }
     keep_preview = api.post(date_preview, headers=operator, json=request).json()
     assert keep_preview["scenarios"][0]["target_as_of"] == scenario["as_of"]
@@ -1306,6 +1307,7 @@ def test_shifted_scenario_import_keeps_offsets_and_rejects_overflow(api):
     mixed = {**payload, "date_overrides": {last: "shift_end"}}
     preview = api.post(import_path + "/preview", headers=operator, json=mixed).json()
     assert preview["lost_boundaries"] == []
+    assert [row["date_mode"] for row in preview["scenarios"]] == ["shift", "shift_end"]
     assert [item["target_as_of"] for item in preview["scenarios"]] == ["2026-11-30", "2026-12-06"]
     result = api.post(import_path, headers=operator, json=mixed).json()
     assert result["created"] == 1
