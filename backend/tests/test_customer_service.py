@@ -1302,6 +1302,16 @@ def test_shifted_scenario_import_keeps_offsets_and_rejects_overflow(api):
     copied = api.post(import_path, headers=operator, json=expiry).json()
     assert [item["as_of"] for item in copied["scenarios"]] == dates
     assert api.post(import_path, headers=operator, json=expiry).json()["created"] == 0
+    first, last = selection["scenario_ids"]
+    mixed = {**payload, "date_overrides": {last: "shift_end"}}
+    preview = api.post(import_path + "/preview", headers=operator, json=mixed).json()
+    assert preview["lost_boundaries"] == []
+    assert [item["target_as_of"] for item in preview["scenarios"]] == ["2026-11-30", "2026-12-06"]
+    result = api.post(import_path, headers=operator, json=mixed).json()
+    assert result["created"] == 1
+    assert result["scenarios"][1]["id"] == copied["scenarios"][1]["id"]
+    assert api.post(import_path, headers=operator, json=mixed).json()["created"] == 0
+    assert api.post(import_path, headers=operator, json={**mixed, "scenario_ids": [first]}).status_code == 409
     updated = api.patch(target_path, headers=operator, json={
         **model, "base_rule_id": latest, "starts_at": "9999-12-31", "draft_sha256": target["draft_sha256"],
     })
@@ -1311,7 +1321,7 @@ def test_shifted_scenario_import_keeps_offsets_and_rejects_overflow(api):
     assert api.post(import_path + "/preview", headers=operator, json=payload).status_code == 409
     assert api.post(import_path, headers=operator, json=payload).status_code == 409
     assert {row["id"] for row in api.get(scenarios_path, headers=operator).json()} == {
-        row["id"] for row in copied["scenarios"]
+        row["id"] for row in copied["scenarios"] + result["scenarios"]
     }
 
 

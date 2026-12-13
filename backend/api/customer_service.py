@@ -122,8 +122,15 @@ class ReviewedDraftScenarioBatch(ReplayDraftScenarios):
     batch_sha256: DraftHash
 
 
+ScenarioDateMode = Literal["keep", "shift", "shift_end"]
+
+
 class ImportPublishedScenarios(ReplayDraftScenarios):
-    date_mode: Literal["keep", "shift", "shift_end"] = "keep"
+    date_mode: ScenarioDateMode = "keep"
+    date_overrides: dict[UUID, ScenarioDateMode] = Field(default_factory=dict, max_length=12)
+
+    def scenario_overrides(self):
+        return {key.hex: value for key, value in self.date_overrides.items()}
 
 
 class ArchiveDraftScenario(BaseModel):
@@ -471,6 +478,7 @@ def preview_published_scenario_import(draft_id: UUID, version_id: Annotated[str,
     try:
         return staff.store.preview_published_scenario_import(
             draft_id.hex, request.draft_sha256, version_id, [item.hex for item in request.scenario_ids], request.date_mode,
+            request.scenario_overrides(),
         )
     except LookupError as exc:
         raise HTTPException(404, str(exc)) from exc
@@ -484,6 +492,7 @@ def import_published_scenarios(draft_id: UUID, version_id: Annotated[str, ApiPat
     try:
         return staff.store.import_published_scenarios(
             draft_id.hex, request.draft_sha256, version_id, [item.hex for item in request.scenario_ids], request.date_mode,
+            request.scenario_overrides(),
         )
     except LookupError as exc:
         raise HTTPException(404, str(exc)) from exc
