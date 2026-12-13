@@ -58,6 +58,10 @@ function clearSelection() {
   notice.value = ''
 }
 
+function resetSelectedDates() {
+  for (const id of selectedIds.value) delete overrides.value[id]
+}
+
 async function loadScenarios() {
   await props.perform(async () => {
     manifest.value = await props.request(`/rules/versions/${versionId.value}/batch-scenarios`)
@@ -135,6 +139,8 @@ async function importSelected() {
         </label>
         <button type="button" :disabled="busy || !selectedIds.length"
           @click="previewDates">{{ needsPreview ? '预览平移日期' : '预览原日期' }}</button>
+        <button v-if="Object.keys(selectedOverrides).length" type="button" :disabled="busy"
+          @click="resetSelectedDates">所选场景恢复批次设置</button>
       </div>
       <section v-if="datePreview" aria-label="模拟日期预览">
         <p class="meta">原发布规则 · 生效日 {{ datePreview.source_starts_at }} · 失效日 {{ datePreview.source_ends_at || '未设置' }}</p>
