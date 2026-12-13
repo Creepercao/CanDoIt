@@ -37,6 +37,16 @@ function formatBoundaries(boundaries) {
   return boundaries.map(day => boundaryLabels[day]).join('、') || '非边界日'
 }
 
+function missingDateAnchors(row) {
+  const missing = row.source_boundaries.filter(day => !row.draft_boundaries.includes(day))
+  const options = []
+  if (missing.some(day => day === 'starts' || day === 'before_start')) options.push('shift')
+  if (datePreview.value.draft_ends_at && missing.some(day => day === 'ends' || day === 'last_active')) {
+    options.push('shift_end')
+  }
+  return options
+}
+
 watch([selectedIds, selectedOverrides, dateMode, manifest, () => props.draftHash], () => {
   datePreview.value = null
   notice.value = ''
@@ -137,6 +147,8 @@ async function importSelected() {
             {{ scenario.name }} · {{ scenario.as_of }} → {{ scenario.target_as_of }}
             <span class="meta">（{{ dateModeLabels[scenario.date_mode] }}）</span>
             <p class="meta">来源：{{ formatBoundaries(scenario.source_boundaries) }} · 草稿：{{ formatBoundaries(scenario.draft_boundaries) }}</p>
+            <button v-for="mode in missingDateAnchors(scenario)" :key="mode" type="button" :disabled="busy"
+              @click="overrides[scenario.id] = mode">此场景改为{{ dateModeLabels[mode] }}</button>
           </li>
         </ul>
       </section>
