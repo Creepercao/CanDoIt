@@ -1,5 +1,5 @@
 <script setup>
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 
 const props = defineProps({
   draftId: { type: String, required: true },
@@ -18,6 +18,11 @@ const manifest = ref(null)
 const selectedIds = ref([])
 const notice = ref('')
 const dateMode = ref('keep')
+const overrides = ref({})
+const selectedOverrides = computed(() => Object.fromEntries(
+  selectedIds.value.filter(id => overrides.value[id]).map(id => [id, overrides.value[id]])
+))
+const needsPreview = computed(() => selectedIds.value.some(id => (overrides.value[id] || dateMode.value) !== 'keep'))
 const datePreview = ref(null)
 const dateModeLabels = { keep: '保留原日期', shift: '按生效日平移', shift_end: '按失效日平移' }
 
@@ -32,13 +37,14 @@ function formatBoundaries(boundaries) {
   return boundaries.map(day => boundaryLabels[day]).join('、') || '非边界日'
 }
 
-watch([selectedIds, dateMode, manifest, () => props.draftHash], () => {
+watch([selectedIds, selectedOverrides, dateMode, manifest, () => props.draftHash], () => {
   datePreview.value = null
   notice.value = ''
 })
 
 function clearSelection() {
   selectedIds.value = []
+  overrides.value = {}
   notice.value = ''
 }
 
@@ -54,7 +60,8 @@ function importPath() {
 }
 
 function importPayload() {
-  return { draft_sha256: props.draftHash, scenario_ids: selectedIds.value, date_mode: dateMode.value }
+  return { draft_sha256: props.draftHash, scenario_ids: selectedIds.value,
+    date_mode: dateMode.value, date_overrides: selectedOverrides.value }
 }
 
 async function previewDates() {
@@ -95,6 +102,12 @@ async function importSelected() {
             <input v-model="selectedIds" type="checkbox" :value="scenario.id" :disabled="busy" />
             导入 {{ scenario.name }}
           </label>
+          <label v-if="selectedIds.includes(scenario.id)">本场景日期
+            <select v-model="overrides[scenario.id]" :aria-label="scenario.name + '的日期策略'" :disabled="busy">
+              <option :value="undefined">使用批次设置</option>
+              <option v-for="(label, mode) in dateModeLabels" :key="mode" :value="mode">{{ label }}</option>
+            </select>
+          </label>
           <details>
             <summary>{{ scenario.name }} · {{ scenario.as_of }} · {{ scenario.questions.length }} 轮</summary>
             <p class="meta">顾客 {{ scenario.buyer.toUpperCase() }} · {{ products[scenario.product] }} · {{ channels[scenario.channel] }}</p>
@@ -105,13 +118,13 @@ async function importSelected() {
         </li>
       </ul>
       <div class="source">
-        <label>模拟日期
-          <select v-model="dateMode" :disabled="busy">
+        <label>批次模拟日期
+          <select v-model="dateMode" aria-label="批次模拟日期" :disabled="busy">
             <option v-for="(label, mode) in dateModeLabels" :key="mode" :value="mode">{{ label }}</option>
           </select>
         </label>
         <button type="button" :disabled="busy || !selectedIds.length"
-          @click="previewDates">{{ dateMode === 'keep' ? '预览原日期' : '预览平移日期' }}</button>
+          @click="previewDates">{{ needsPreview ? '预览平移日期' : '预览原日期' }}</button>
       </div>
       <section v-if="datePreview" aria-label="模拟日期预览">
         <p class="meta">原发布规则 · 生效日 {{ datePreview.source_starts_at }} · 失效日 {{ datePreview.source_ends_at || '未设置' }}</p>
@@ -127,8 +140,8 @@ async function importSelected() {
           </li>
         </ul>
       </section>
-      <button type="button" :disabled="busy || !selectedIds.length || (dateMode !== 'keep' && !datePreview)"
-        @click="importSelected">{{ dateMode === 'keep' ? '导入所选场景' : '导入平移后的场景' }}</button>
+      <button type="button" :disabled="busy || !selectedIds.length || (needsPreview && !datePreview)"
+        @click="importSelected">{{ needsPreview ? '导入平移后的场景' : '导入所选场景' }}</button>
       <p v-if="notice" role="status" class="meta">{{ notice }}</p>
     </template>
   </details>
