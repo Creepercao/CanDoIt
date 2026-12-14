@@ -1108,7 +1108,7 @@ class SupportStore:
                 target_date = date.fromisoformat(scenario["as_of"]) + offsets[mode]
             except OverflowError as exc:
                 raise ValueError("调整后的模拟日期超出可选范围。") from exc
-            planned.append({**scenario, "target_as_of": target_date.isoformat()})
+            planned.append({**scenario, "target_as_of": target_date.isoformat(), "date_mode": mode})
         return {"run_id": run_id, "source_starts_at": source[5], "source_ends_at": original_end,
                 "draft_starts_at": draft["starts_at"], "draft_ends_at": draft["ends_at"],
                 "scenarios": planned}
@@ -1127,10 +1127,9 @@ class SupportStore:
         with self.connect() as db:
             db.execute("BEGIN")
             plan = self._scenario_import_plan(db, draft_id, reviewed_hash, version_id, scenario_ids, date_mode, overrides)
-            plan["scenarios"] = [{key: scenario[key] for key in ("id", "name", "as_of", "target_as_of")}
+            plan["scenarios"] = [{key: scenario[key] for key in ("id", "name", "as_of", "target_as_of", "date_mode")}
                                  for scenario in plan["scenarios"]]
             for row in plan["scenarios"]:
-                row["date_mode"] = (overrides or {}).get(row["id"], date_mode)
                 row["source_boundaries"] = self._scenario_date_boundaries(
                     row["as_of"], plan["source_starts_at"], plan["source_ends_at"])
                 row["draft_boundaries"] = self._scenario_date_boundaries(
@@ -1164,6 +1163,7 @@ class SupportStore:
                     original_name = scenario.pop("name")
                     scenario["imported_from"] = {
                         "version_id": version_id, "run_id": run_id, "scenario_id": source_id,
+                        "date_mode": scenario.pop("date_mode"),
                     }
                     if target_date != planned["as_of"]:
                         scenario["imported_from"]["original_as_of"] = planned["as_of"]
