@@ -1241,7 +1241,8 @@ def test_publish_batch_requires_current_draft_and_catalog(api):
     assert shifted["created"] == 1 and shifted_scenario["id"] != copied["id"]
     assert shifted_scenario["as_of"] == "2026-11-26" and shifted_scenario["questions"] == copied["questions"]
     assert shifted_scenario["imported_from"] == {**copied["imported_from"], "original_as_of": "2026-11-24",
-                                                 "date_mode": "shift"}
+                                                 "date_mode": "shift", "source_anchor": "2026-11-24",
+                                                 "draft_anchor": "2026-11-26"}
     assert api.post(imported_path, headers=operator, json=shifted_request).json() == {
         "created": 0, "scenarios": [shifted_scenario],
     }
@@ -1304,6 +1305,8 @@ def test_shifted_scenario_import_keeps_offsets_and_rejects_overflow(api):
     assert dates == ["2026-12-03", "2026-12-06"]
     copied = api.post(import_path, headers=operator, json=expiry).json()
     assert [item["as_of"] for item in copied["scenarios"]] == dates
+    assert all((item["imported_from"]["source_anchor"], item["imported_from"]["draft_anchor"])
+               == ("2026-11-26", "2026-12-06") for item in copied["scenarios"])
     assert api.post(import_path, headers=operator, json=expiry).json()["created"] == 0
     first, last = selection["scenario_ids"]
     mixed = {**payload, "date_overrides": {last: "shift_end"}}

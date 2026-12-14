@@ -1165,6 +1165,10 @@ class SupportStore:
                         "version_id": version_id, "run_id": run_id, "scenario_id": source_id,
                         "date_mode": scenario.pop("date_mode"),
                     }
+                    if planned["date_mode"] != "keep":
+                        anchor = "starts_at" if planned["date_mode"] == "shift" else "ends_at"
+                        scenario["imported_from"].update(
+                            source_anchor=plan[f"source_{anchor}"], draft_anchor=plan[f"draft_{anchor}"])
                     if target_date != planned["as_of"]:
                         scenario["imported_from"]["original_as_of"] = planned["as_of"]
                     name = original_name
