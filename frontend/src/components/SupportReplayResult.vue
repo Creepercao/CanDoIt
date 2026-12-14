@@ -1,4 +1,6 @@
 <script setup>
+import SupportScenarioOrigin from './SupportScenarioOrigin.vue'
+
 defineProps({ result: { type: Object, required: true } })
 
 const changeLabels = { unchanged: '无变化', citation: '仅引用变化', reply: '回复变化' }
@@ -10,8 +12,8 @@ const replyLabels = {
 
 <template>
   <p role="status">{{ result.evaluation_date }} 试跑 {{ result.turns.length }} 轮，{{ result.changed_turns }} 轮有变化。</p>
-  <p v-if="result.scenario?.imported_from?.original_as_of" class="meta">
-    原模拟日期 {{ result.scenario.imported_from.original_as_of }}
+  <p v-if="result.scenario?.imported_from?.date_mode || result.scenario?.imported_from?.original_as_of" class="meta">
+    <SupportScenarioOrigin :origin="result.scenario.imported_from" />
   </p>
   <p v-if="result.new_handoffs" class="warning">草稿新增转人工 {{ result.new_handoffs }} 轮。</p>
   <ol>
