@@ -1227,6 +1227,8 @@ def test_publish_batch_requires_current_draft_and_catalog(api):
     assert copied["as_of"] == "2026-11-24" and copied["questions"] == scenario["questions"]
     assert copied["imported_from"] == {"version_id": version, "run_id": third, "scenario_id": scenario["id"],
                                        "date_mode": "keep"}
+    repeated_preview = api.post(date_preview, headers=operator, json=request).json()
+    assert repeated_preview["scenarios"][0]["existing_scenario"] == {"name": copied["name"], "date_mode": "keep"}
     assert api.post(imported_path, headers=operator, json=request).json() == {"created": 0, "scenarios": [copied]}
     assert api.post(f"{destination}/{copied['id']}/replay", headers=operator,
                     json={"draft_sha256": restored["draft_sha256"]}).json()["evaluation_date"] == copied["as_of"]

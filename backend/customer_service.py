@@ -1123,6 +1123,13 @@ class SupportStore:
             ("last_active", end_delta == -1), ("ends", end_delta == 0),
         ) if matches]
 
+    @staticmethod
+    def _imported_scenario_id(draft_id, run_id, scenario):
+        identity = f"{run_id}:{scenario['id']}"
+        if scenario["target_as_of"] != scenario["as_of"]:
+            identity += f":{scenario['target_as_of']}"
+        return uuid5(UUID(hex=draft_id), identity).hex
+
     def preview_published_scenario_import(self, draft_id, reviewed_hash, version_id, scenario_ids, date_mode, overrides=None):
         with self.connect() as db:
             db.execute("BEGIN")
@@ -1130,6 +1137,11 @@ class SupportStore:
             plan["scenarios"] = [{key: scenario[key] for key in ("id", "name", "as_of", "target_as_of", "date_mode")}
                                  for scenario in plan["scenarios"]]
             for row in plan["scenarios"]:
+                scenario_id = self._imported_scenario_id(draft_id, plan["run_id"], row)
+                existing = self._draft_scenario_rows(db, draft_id, scenario_id).fetchone()
+                if existing:
+                    origin = json.loads(existing["settings"]).get("imported_from", {})
+                    row["existing_scenario"] = {"name": existing["name"], "date_mode": origin.get("date_mode")}
                 row["source_boundaries"] = self._scenario_date_boundaries(
                     row["as_of"], plan["source_starts_at"], plan["source_ends_at"])
                 row["draft_boundaries"] = self._scenario_date_boundaries(
@@ -1152,10 +1164,7 @@ class SupportStore:
             for planned in plan["scenarios"]:
                 source_id = planned["id"]
                 target_date = planned["target_as_of"]
-                identity = f"{run_id}:{source_id}"
-                if target_date != planned["as_of"]:
-                    identity = f"{identity}:{target_date}"
-                scenario_id = uuid5(UUID(hex=draft_id), identity).hex
+                scenario_id = self._imported_scenario_id(draft_id, run_id, planned)
                 if scenario_id not in existing:
                     scenario = planned.copy()
                     del scenario["id"]

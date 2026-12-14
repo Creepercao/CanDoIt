@@ -152,6 +152,9 @@ async function importSelected() {
           <li v-for="scenario in datePreview.scenarios" :key="scenario.id">
             {{ scenario.name }} · {{ scenario.as_of }} → {{ scenario.target_as_of }}
             <span class="meta">（{{ dateModeLabels[scenario.date_mode] }}）</span>
+            <p v-if="scenario.existing_scenario" class="meta">
+              将复用「{{ scenario.existing_scenario.name }}」 · 首次策略：{{ dateModeLabels[scenario.existing_scenario.date_mode] || '无历史记录' }}
+            </p>
             <p class="meta">来源：{{ formatBoundaries(scenario.source_boundaries) }} · 草稿：{{ formatBoundaries(scenario.draft_boundaries) }}</p>
             <button v-for="mode in missingDateAnchors(scenario)" :key="mode" type="button" :disabled="busy"
               @click="overrides[scenario.id] = mode">此场景改为{{ dateModeLabels[mode] }}</button>
