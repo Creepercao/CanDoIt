@@ -1256,6 +1256,8 @@ def test_publish_batch_requires_current_draft_and_catalog(api):
         **shifted_payload, "batch_sha256": shifted_batch["batch_sha256"],
     }).text
     assert "原模拟日期 2026-11-24" in shifted_report and "2026-11-26" in shifted_report
+    assert "首次导入日期策略：按生效日平移" in shifted_report
+    assert "平移基准日（来源 → 导入时草稿）：2026-11-24 → 2026-11-26" in shifted_report
 
 
 def test_one_day_rule_marks_first_and_last_active_day_without_date_overflow():

@@ -12,6 +12,7 @@ CHECK_LABELS = {
 
 
 REPLAY_CHANGES = {"unchanged": "无变化", "citation": "仅引用变化", "reply": "回复变化"}
+IMPORT_DATE_MODES = {"keep": "保留原日期", "shift": "按生效日平移", "shift_end": "按失效日平移"}
 
 
 def render_scenario_batch_report(report):
@@ -30,6 +31,11 @@ def render_scenario_batch_report(report):
         origin = result["scenario"].get("imported_from")
         if origin:
             lines += [f"来源规则 {_cell(origin['version_id'])} · 发布复测 #{origin['run_id']}", ""]
+            mode = IMPORT_DATE_MODES.get(origin.get("date_mode"))
+            if mode:
+                lines += [f"首次导入日期策略：{mode}", ""]
+            if origin.get("source_anchor") and origin.get("draft_anchor"):
+                lines += [f"平移基准日（来源 → 导入时草稿）：{_cell(origin['source_anchor'])} → {_cell(origin['draft_anchor'])}", ""]
             if "original_as_of" in origin:
                 lines += [f"原模拟日期 {_cell(origin['original_as_of'])}", ""]
         rows = []
