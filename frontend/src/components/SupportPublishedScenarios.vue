@@ -1,5 +1,6 @@
 <script setup>
 import { computed, ref, watch } from 'vue'
+import { dateModeLabels } from '../utils/supportScenarioDates'
 
 const props = defineProps({
   draftId: { type: String, required: true },
@@ -24,7 +25,6 @@ const selectedOverrides = computed(() => Object.fromEntries(
 ))
 const needsPreview = computed(() => selectedIds.value.some(id => (overrides.value[id] || dateMode.value) !== 'keep'))
 const datePreview = ref(null)
-const dateModeLabels = { keep: '保留原日期', shift: '按生效日平移', shift_end: '按失效日平移' }
 
 const boundaryLabels = {
   before_start: '生效前一天',

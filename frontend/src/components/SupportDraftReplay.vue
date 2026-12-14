@@ -1,6 +1,7 @@
 <script setup>
 import { computed, ref, watch } from 'vue'
 import SupportReplayResult from './SupportReplayResult.vue'
+import SupportScenarioOrigin from './SupportScenarioOrigin.vue'
 
 const props = defineProps({
   draftId: { type: String, required: true },
@@ -207,7 +208,7 @@ async function setScenarioArchived(scenario, archived) {
             <span v-if="scenario.saved_draft_sha256 !== draftHash"> · 草稿已修订</span>
           </p>
           <p v-if="scenario.imported_from" class="meta">
-            <span v-if="scenario.imported_from.original_as_of">原模拟日期 {{ scenario.imported_from.original_as_of }} · </span>
+            <SupportScenarioOrigin :origin="scenario.imported_from" />
             <button type="button" :disabled="busy" @click="emit('open-version', scenario.imported_from.version_id)">
               查看来源发布记录 #{{ scenario.imported_from.run_id }}
             </button>
