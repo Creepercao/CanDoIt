@@ -1230,6 +1230,18 @@ def test_publish_batch_requires_current_draft_and_catalog(api):
     repeated_preview = api.post(date_preview, headers=operator, json=request).json()
     assert repeated_preview["scenarios"][0]["existing_scenario"] == {
         "id": copied["id"], "name": copied["name"], "date_mode": "keep", "archived_at": None}
+    archive_path = f"{destination}/{copied['id']}/archive"
+    archived = api.patch(archive_path, headers=operator, json={"archived": True}).json()
+    assert api.post(imported_path, headers=operator, json=request).json()["scenarios"] == [archived]
+    existing = api.post(date_preview, headers=operator, json=request).json()["scenarios"][0]["existing_scenario"]
+    restore = {existing["id"]: existing["archived_at"]}
+    assert existing["archived_at"] == archived["archived_at"]
+    for invalid in ({existing["id"]: "stale"}, {**restore, uuid4().hex: existing["archived_at"]}):
+        assert api.post(imported_path, headers=operator, json={**request, "restore_archives": invalid}).status_code == 409
+        assert api.post(imported_path, headers=operator, json=request).json()["scenarios"] == [archived]
+    for _ in range(2):
+        assert api.post(imported_path, headers=operator, json={**request, "restore_archives": restore}).json() == {
+            "created": 0, "scenarios": [copied]}
     assert api.post(imported_path, headers=operator, json=request).json() == {"created": 0, "scenarios": [copied]}
     assert api.post(f"{destination}/{copied['id']}/replay", headers=operator,
                     json={"draft_sha256": restored["draft_sha256"]}).json()["evaluation_date"] == copied["as_of"]

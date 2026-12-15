@@ -133,6 +133,10 @@ class ImportPublishedScenarios(ReplayDraftScenarios):
         return {key.hex: value for key, value in self.date_overrides.items()}
 
 
+class ConfirmScenarioImport(ImportPublishedScenarios):
+    restore_archives: dict[UUID, Annotated[str, Field(min_length=1, max_length=64)]] = Field(default_factory=dict, max_length=12)
+
+
 class ArchiveDraftScenario(BaseModel):
     archived: bool
 
@@ -488,11 +492,11 @@ def preview_published_scenario_import(draft_id: UUID, version_id: Annotated[str,
 
 @router.post("/staff/rules/drafts/{draft_id}/quality/scenarios/import/{version_id}")
 def import_published_scenarios(draft_id: UUID, version_id: Annotated[str, ApiPath(min_length=1, max_length=64)],
-                               request: ImportPublishedScenarios, staff: Staff):
+                               request: ConfirmScenarioImport, staff: Staff):
     try:
         return staff.store.import_published_scenarios(
             draft_id.hex, request.draft_sha256, version_id, [item.hex for item in request.scenario_ids], request.date_mode,
-            request.scenario_overrides(),
+            request.scenario_overrides(), {key.hex: stamp for key, stamp in request.restore_archives.items()},
         )
     except LookupError as exc:
         raise HTTPException(404, str(exc)) from exc
