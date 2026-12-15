@@ -1141,7 +1141,8 @@ class SupportStore:
                 existing = self._draft_scenario_rows(db, draft_id, scenario_id).fetchone()
                 if existing:
                     origin = json.loads(existing["settings"]).get("imported_from", {})
-                    row["existing_scenario"] = {"name": existing["name"], "date_mode": origin.get("date_mode")}
+                    row["existing_scenario"] = {"id": scenario_id, "name": existing["name"],
+                                                "date_mode": origin.get("date_mode"), "archived_at": existing["archived_at"]}
                 row["source_boundaries"] = self._scenario_date_boundaries(
                     row["as_of"], plan["source_starts_at"], plan["source_ends_at"])
                 row["draft_boundaries"] = self._scenario_date_boundaries(
