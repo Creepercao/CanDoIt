@@ -1152,7 +1152,8 @@ class SupportStore:
             plan["lost_boundaries"] = sorted(source_days - draft_days)
             return plan
 
-    def import_published_scenarios(self, draft_id, reviewed_hash, version_id, scenario_ids, date_mode="keep", overrides=None):
+    def import_published_scenarios(self, draft_id, reviewed_hash, version_id, scenario_ids, date_mode="keep",
+                                   overrides=None, restore_archives=None):
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             plan = self._scenario_import_plan(db, draft_id, reviewed_hash, version_id, scenario_ids, date_mode, overrides)
@@ -1162,10 +1163,18 @@ class SupportStore:
             saved_at = datetime.now(timezone.utc).isoformat()
             copied = []
             created = 0
+            pending_restores = dict(restore_archives or {})
             for planned in plan["scenarios"]:
                 source_id = planned["id"]
                 target_date = planned["target_as_of"]
                 scenario_id = self._imported_scenario_id(draft_id, run_id, planned)
+                if scenario_id in pending_restores:
+                    reviewed_at = pending_restores.pop(scenario_id)
+                    current = self._draft_scenario_rows(db, draft_id, scenario_id).fetchone()
+                    if current is None or (current["archived_at"] and current["archived_at"] != reviewed_at):
+                        raise ValueError("场景归档状态已变化，请重新预览。")
+                    db.execute("DELETE FROM support_rule_draft_scenario_archives WHERE scenario_id = ? AND archived_at = ?",
+                               (scenario_id, reviewed_at))
                 if scenario_id not in existing:
                     scenario = planned.copy()
                     del scenario["id"]
@@ -1194,6 +1203,8 @@ class SupportStore:
                     names.add(name)
                     created += 1
                 copied.append(self._get_draft_scenario(db, draft_id, scenario_id))
+            if pending_restores:
+                raise ValueError("只能恢复本次导入将复用的场景。")
             return {"scenarios": copied, "created": created}
 
     def draft_scenarios_replay(self, draft_id, scenario_ids):
