@@ -570,7 +570,7 @@ function timeLabel(value) {
               :key="`published-scenarios-${preview.draft_sha256}`" :sources="publishedScenarioSources"
               :draft-id="preview.draft.id" :draft-hash="preview.draft_sha256"
               :products="products" :channels="channels" :busy="busy" :request="request" :perform="perform"
-              @imported="draftReplay?.restoreBatchSelection($event)" />
+              @imported="draftReplay?.restoreBatchSelection($event, true)" />
             <SupportDraftReplay v-if="preview.impact?.publishable" ref="draftReplay" :key="`replay-${preview.draft_sha256}`"
               :draft-id="preview.draft.id" :draft-hash="preview.draft_sha256" :as-of="draftEvaluationDate"
               :topic="preview.previous.topic"

@@ -78,15 +78,19 @@ async function loadScenarios() {
   })
 }
 
-async function restoreBatchSelection(scenarioIds) {
+async function restoreBatchSelection(scenarioIds, allowPartial = false) {
   await props.perform(async () => {
     const available = await refreshSavedScenarios()
-    const allAvailable = scenarioIds.every(id => available.has(id))
-    selectedScenarioIds.value = allAvailable ? [...scenarioIds] : []
+    const active = scenarioIds.filter(id => available.has(id))
+    const allAvailable = active.length === scenarioIds.length
+    selectedScenarioIds.value = allAvailable || allowPartial ? active : []
     batchResult.value = null
     scenarioNotice.value = allAvailable
       ? `已恢复 ${scenarioIds.length} 个场景，可按当前草稿重新复测。`
       : '该批次有不可用的场景，请检查归档状态后再恢复。'
+    if (allowPartial && !allAvailable) {
+      scenarioNotice.value = `已选中 ${active.length} 个可复测场景，跳过 ${scenarioIds.length - active.length} 个不可用场景。`
+    }
     replayPanel.value.open = true
     replayPanel.value.querySelector('summary').focus()
   })
