@@ -95,7 +95,10 @@ async function importSelected() {
       .filter(existing => existing?.archived_at && restoreIds.value.includes(existing.id))
       .map(existing => [existing.id, existing.archived_at]))
     imported = await props.request(importPath(), 'post', { ...importPayload(), restore_archives: restoreArchives })
+    datePreview.value = null
     notice.value = `已导入 ${imported.scenarios.length} 个场景，本次新增 ${imported.created} 个。`
+    const archived = imported.scenarios.filter(row => row.archived_at).length
+    if (archived) notice.value += `其中 ${archived} 个保持归档，可重新预览并勾选恢复。`
   })
   if (imported) emit('imported', imported.scenarios.map(scenario => scenario.id))
 }
