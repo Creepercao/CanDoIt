@@ -25,6 +25,8 @@ const selectedOverrides = computed(() => Object.fromEntries(
 ))
 const needsPreview = computed(() => selectedIds.value.some(id => (overrides.value[id] || dateMode.value) !== 'keep'))
 const datePreview = ref(null)
+const restoreIds = ref([])
+watch(datePreview, () => { restoreIds.value = [] })
 
 const boundaryLabels = {
   before_start: '生效前一天',
@@ -88,7 +90,11 @@ async function previewDates() {
 async function importSelected() {
   let imported
   await props.perform(async () => {
-    imported = await props.request(importPath(), 'post', importPayload())
+    const restoreArchives = Object.fromEntries((datePreview.value?.scenarios || [])
+      .map(row => row.existing_scenario)
+      .filter(existing => existing?.archived_at && restoreIds.value.includes(existing.id))
+      .map(existing => [existing.id, existing.archived_at]))
+    imported = await props.request(importPath(), 'post', { ...importPayload(), restore_archives: restoreArchives })
     notice.value = `已导入 ${imported.scenarios.length} 个场景，本次新增 ${imported.created} 个。`
   })
   if (imported) emit('imported', imported.scenarios.map(scenario => scenario.id))
@@ -155,6 +161,10 @@ async function importSelected() {
             <p v-if="scenario.existing_scenario" class="meta">
               将复用「{{ scenario.existing_scenario.name }}」 · 首次策略：{{ dateModeLabels[scenario.existing_scenario.date_mode] || '无历史记录' }}
             </p>
+            <label v-if="scenario.existing_scenario?.archived_at" class="pick">
+              <input v-model="restoreIds" type="checkbox" :value="scenario.existing_scenario.id" :disabled="busy" />
+              导入时恢复已归档的「{{ scenario.existing_scenario.name }}」
+            </label>
             <p class="meta">来源：{{ formatBoundaries(scenario.source_boundaries) }} · 草稿：{{ formatBoundaries(scenario.draft_boundaries) }}</p>
             <button v-for="mode in missingDateAnchors(scenario)" :key="mode" type="button" :disabled="busy"
               @click="overrides[scenario.id] = mode">此场景改为{{ dateModeLabels[mode] }}</button>
