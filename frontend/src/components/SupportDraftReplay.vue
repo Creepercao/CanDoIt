@@ -58,6 +58,14 @@ const visibleScenarios = computed(() => {
 })
 
 watch([questions, buyer, product, channel, () => props.asOf], () => { result.value = null })
+const addableScenarios = computed(() => visibleScenarios.value.filter(
+  scenario => !scenario.archived_at && !selectedScenarioIds.value.includes(scenario.id)
+).slice(0, maxBatchScenarios - selectedScenarioIds.value.length))
+
+function addMatchingScenarios() {
+  selectedScenarioIds.value = [...selectedScenarioIds.value, ...addableScenarios.value.map(row => row.id)]
+}
+
 watch(selectedScenarioIds, () => { batchResult.value = null })
 
 function clearFilters() {
@@ -269,7 +277,10 @@ async function setScenarioArchived(scenario, archived) {
           </div>
         </li>
       </ul>
-      <div v-if="visibleScenarios.some(scenario => !scenario.archived_at)" class="scope batch-controls">
+      <div v-if="visibleScenarios.some(scenario => !scenario.archived_at) || selectedScenarioIds.length" class="scope batch-controls">
+        <button v-if="addableScenarios.length" type="button" :disabled="busy" @click="addMatchingScenarios">
+          加入当前结果中的 {{ addableScenarios.length }} 个场景
+        </button>
         <button type="button" :disabled="busy || !selectedScenarioIds.length" @click="replayBatch">批量复测所选场景</button>
         <span class="meta">已选 {{ selectedScenarioIds.length }} / {{ maxBatchScenarios }}</span>
       </div>
