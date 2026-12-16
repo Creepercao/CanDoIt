@@ -66,6 +66,11 @@ function addMatchingScenarios() {
   selectedScenarioIds.value = [...selectedScenarioIds.value, ...addableScenarios.value.map(row => row.id)]
 }
 
+const selectedScenarios = computed(() => {
+  const byId = new Map((savedScenarios.value || []).map(row => [row.id, row]))
+  return selectedScenarioIds.value.map(id => byId.get(id)).filter(Boolean)
+})
+
 watch(selectedScenarioIds, () => { batchResult.value = null })
 
 function clearFilters() {
@@ -284,6 +289,17 @@ async function setScenarioArchived(scenario, archived) {
         <button type="button" :disabled="busy || !selectedScenarioIds.length" @click="replayBatch">批量复测所选场景</button>
         <span class="meta">已选 {{ selectedScenarioIds.length }} / {{ maxBatchScenarios }}</span>
       </div>
+      <details v-if="selectedScenarios.length" aria-label="本批次场景">
+        <summary>核对已选场景（{{ selectedScenarios.length }}）</summary>
+        <ol>
+          <li v-for="scenario in selectedScenarios" :key="scenario.id">
+            {{ scenario.name }} · {{ scenario.as_of }}
+            <button type="button" :aria-label="'移出批次：' + scenario.name" :disabled="busy"
+              @click="selectedScenarioIds = selectedScenarioIds.filter(id => id !== scenario.id)">移出</button>
+          </li>
+        </ol>
+        <button type="button" :disabled="busy" @click="selectedScenarioIds = []">清空本批次</button>
+      </details>
     </section>
     <section v-if="batchResult" class="results" aria-label="批量复测结果">
       <p role="status">已复测 {{ batchResult.results.length }} 个场景，{{ batchResult.changed_scenarios }} 个场景有变化。</p>
