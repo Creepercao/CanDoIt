@@ -27,6 +27,8 @@ const scenarioName = ref('')
 const savedScenarios = ref(null)
 const showArchived = ref(false)
 const searchText = ref('')
+const filterProduct = ref('')
+const filterChannel = ref('')
 const scenarioNotice = ref('')
 const replayPanel = ref(null)
 const selectedScenarioIds = ref([])
@@ -47,6 +49,8 @@ const visibleScenarios = computed(() => {
   const query = searchText.value.trim().toLowerCase()
   return (savedScenarios.value || []).filter(scenario => {
     if (scenario.archived_at && !showArchived.value) return false
+    if (filterProduct.value && scenario.product !== filterProduct.value) return false
+    if (filterChannel.value && scenario.channel !== filterChannel.value) return false
     return !query || [scenario.name, ...scenario.questions].some(text => text.toLowerCase().includes(query))
   })
 })
@@ -207,14 +211,22 @@ async function setScenarioArchived(scenario, archived) {
         <button :disabled="!canSubmit || !scenarioName.trim()">保存当前场景</button>
       </form>
       <button type="button" :disabled="busy" @click="loadScenarios">{{ savedScenarios ? '刷新场景' : '查看已保存场景' }}</button>
-      <label v-if="savedScenarios?.length">搜索场景名称或问句
-        <input v-model="searchText" type="search" />
-      </label>
+      <div v-if="savedScenarios?.length" class="scope" aria-label="筛选已保存场景">
+        <label>搜索场景名称或问句<input v-model="searchText" type="search" /></label>
+        <label>筛选商品<select v-model="filterProduct">
+          <option value="">全部商品</option>
+          <option v-for="(label, key) in products" :key="key" :value="key">{{ label }}</option>
+        </select></label>
+        <label>筛选渠道<select v-model="filterChannel">
+          <option value="">全部渠道</option>
+          <option v-for="(label, key) in channels" :key="key" :value="key">{{ label }}</option>
+        </select></label>
+      </div>
       <label v-if="savedScenarios?.some(scenario => scenario.archived_at)" class="archive-toggle">
         <input v-model="showArchived" type="checkbox" />显示已归档场景
       </label>
       <p v-if="scenarioNotice" role="status" class="meta">{{ scenarioNotice }}</p>
-      <p v-if="savedScenarios && !visibleScenarios.length" class="meta" role="status">{{ searchText.trim() ? '没有匹配的场景。' : '暂无可用场景。' }}</p>
+      <p v-if="savedScenarios && !visibleScenarios.length" class="meta" role="status">{{ savedScenarios.length ? '当前条件下没有可见场景。' : '暂无可用场景。' }}</p>
       <ul v-if="visibleScenarios.length">
         <li v-for="scenario in visibleScenarios" :key="scenario.id">
           <p><strong>{{ scenario.name }}</strong> <span class="meta">{{ scenario.as_of }} · {{ scenario.questions.length }} 轮</span></p>
