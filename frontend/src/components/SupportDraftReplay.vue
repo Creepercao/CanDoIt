@@ -34,6 +34,12 @@ const scenarioNotice = ref('')
 const replayPanel = ref(null)
 const selectedScenarioIds = ref([])
 const batchResult = ref(null)
+const resultFilter = ref('all')
+const visibleResults = computed(() => (batchResult.value?.results || []).filter(entry => {
+  if (resultFilter.value === 'changed') return entry.changed_turns > 0
+  if (resultFilter.value === 'handoff') return entry.new_handoffs > 0
+  return true
+}))
 const savedBatch = ref(null)
 const maxBatchScenarios = 12
 const scenarioPath = `/rules/drafts/${props.draftId}/quality/scenarios`
@@ -57,7 +63,6 @@ const visibleScenarios = computed(() => {
   })
 })
 
-watch([questions, buyer, product, channel, () => props.asOf], () => { result.value = null })
 const addableScenarios = computed(() => visibleScenarios.value.filter(
   scenario => !scenario.archived_at && !selectedScenarioIds.value.includes(scenario.id)
 ).slice(0, maxBatchScenarios - selectedScenarioIds.value.length))
@@ -71,7 +76,9 @@ const selectedScenarios = computed(() => {
   return selectedScenarioIds.value.map(id => byId.get(id)).filter(Boolean)
 })
 
+watch([questions, buyer, product, channel, () => props.asOf], () => { result.value = null })
 watch(selectedScenarioIds, () => { batchResult.value = null })
+watch(batchResult, () => { resultFilter.value = 'all' })
 
 function clearFilters() {
   searchText.value = ''
@@ -253,7 +260,7 @@ async function setScenarioArchived(scenario, archived) {
         <input v-model="showArchived" type="checkbox" />显示已归档场景
       </label>
       <p v-if="scenarioNotice" role="status" class="meta">{{ scenarioNotice }}</p>
-      <p v-if="savedScenarios && !visibleScenarios.length" class="meta" role="status">{{ savedScenarios.length ? '当前条件下没有可见场景。' : '暂无可用场景。' }}</p>
+      <p v-if="savedScenarios && !visibleScenarios.length" class="meta" role="status">{{ searchText.trim() || filterProduct || filterChannel || filterOrigin ? '当前条件下没有可见场景。' : '暂无可用场景。' }}</p>
       <ul v-if="visibleScenarios.length">
         <li v-for="scenario in visibleScenarios" :key="scenario.id">
           <p><strong>{{ scenario.name }}</strong> <span class="meta">{{ scenario.as_of }} · {{ scenario.questions.length }} 轮</span></p>
@@ -309,7 +316,11 @@ async function setScenarioArchived(scenario, archived) {
         <button type="button" :disabled="busy" @click="downloadBatchReport">下载批量复测报告</button>
       </div>
       <p v-if="savedBatch" role="status">已保存复测记录 #{{ savedBatch.id }}。</p>
-      <details v-for="entry in batchResult.results" :key="entry.scenario.id" class="batch-entry">
+      <label>筛选复测结果<select v-model="resultFilter">
+        <option value="all">全部场景</option><option value="changed">有变化的场景</option><option value="handoff">新增转人工的场景</option>
+      </select></label>
+      <p v-if="!visibleResults.length" class="meta" role="status">本批次没有符合此条件的结果。</p>
+      <details v-for="entry in visibleResults" :key="entry.scenario.id" class="batch-entry">
         <summary>
           {{ entry.scenario.name }} · {{ entry.evaluation_date }}
           <span v-if="entry.new_handoffs" class="validation">新增转人工 {{ entry.new_handoffs }} 轮</span>
