@@ -29,6 +29,7 @@ const showArchived = ref(false)
 const searchText = ref('')
 const filterProduct = ref('')
 const filterChannel = ref('')
+const filterOrigin = ref('')
 const scenarioNotice = ref('')
 const replayPanel = ref(null)
 const selectedScenarioIds = ref([])
@@ -51,12 +52,20 @@ const visibleScenarios = computed(() => {
     if (scenario.archived_at && !showArchived.value) return false
     if (filterProduct.value && scenario.product !== filterProduct.value) return false
     if (filterChannel.value && scenario.channel !== filterChannel.value) return false
+    if (filterOrigin.value && filterOrigin.value !== (scenario.imported_from ? 'imported' : 'local')) return false
     return !query || [scenario.name, ...scenario.questions].some(text => text.toLowerCase().includes(query))
   })
 })
 
 watch([questions, buyer, product, channel, () => props.asOf], () => { result.value = null })
 watch(selectedScenarioIds, () => { batchResult.value = null })
+
+function clearFilters() {
+  searchText.value = ''
+  filterProduct.value = ''
+  filterChannel.value = ''
+  filterOrigin.value = ''
+}
 
 async function replay() {
   await props.perform(async () => {
@@ -94,6 +103,7 @@ async function restoreBatchSelection(scenarioIds, allowPartial = false) {
     const available = await refreshSavedScenarios()
     const active = scenarioIds.filter(id => available.has(id))
     const allAvailable = active.length === scenarioIds.length
+    clearFilters()
     selectedScenarioIds.value = allAvailable || allowPartial ? active : []
     batchResult.value = null
     scenarioNotice.value = allAvailable
@@ -221,6 +231,10 @@ async function setScenarioArchived(scenario, archived) {
           <option value="">全部渠道</option>
           <option v-for="(label, key) in channels" :key="key" :value="key">{{ label }}</option>
         </select></label>
+        <label>筛选来源<select v-model="filterOrigin">
+          <option value="">全部来源</option><option value="local">草稿内创建</option><option value="imported">发布附件导入</option>
+        </select></label>
+        <button v-if="searchText || filterProduct || filterChannel || filterOrigin" type="button" @click="clearFilters">清除筛选</button>
       </div>
       <label v-if="savedScenarios?.some(scenario => scenario.archived_at)" class="archive-toggle">
         <input v-model="showArchived" type="checkbox" />显示已归档场景
