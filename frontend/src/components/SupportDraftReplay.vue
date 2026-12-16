@@ -26,6 +26,7 @@ const result = ref(null)
 const scenarioName = ref('')
 const savedScenarios = ref(null)
 const showArchived = ref(false)
+const searchText = ref('')
 const scenarioNotice = ref('')
 const replayPanel = ref(null)
 const selectedScenarioIds = ref([])
@@ -42,7 +43,13 @@ const demoOrder = computed(() => buyer.value === 'a' ? 'DEMO-1001' : 'DEMO-2001'
 const turns = computed(() => questions.value.split(/\r?\n/).map(line => line.trim()).filter(Boolean))
 const invalid = computed(() => turns.value.length > 6 || turns.value.some(question => question.length > 1000))
 const canSubmit = computed(() => !props.busy && props.asOf && turns.value.length && !invalid.value)
-const visibleScenarios = computed(() => savedScenarios.value?.filter(scenario => showArchived.value || !scenario.archived_at) || [])
+const visibleScenarios = computed(() => {
+  const query = searchText.value.trim().toLowerCase()
+  return (savedScenarios.value || []).filter(scenario => {
+    if (scenario.archived_at && !showArchived.value) return false
+    return !query || [scenario.name, ...scenario.questions].some(text => text.toLowerCase().includes(query))
+  })
+})
 
 watch([questions, buyer, product, channel, () => props.asOf], () => { result.value = null })
 watch(selectedScenarioIds, () => { batchResult.value = null })
@@ -200,11 +207,14 @@ async function setScenarioArchived(scenario, archived) {
         <button :disabled="!canSubmit || !scenarioName.trim()">保存当前场景</button>
       </form>
       <button type="button" :disabled="busy" @click="loadScenarios">{{ savedScenarios ? '刷新场景' : '查看已保存场景' }}</button>
+      <label v-if="savedScenarios?.length">搜索场景名称或问句
+        <input v-model="searchText" type="search" />
+      </label>
       <label v-if="savedScenarios?.some(scenario => scenario.archived_at)" class="archive-toggle">
         <input v-model="showArchived" type="checkbox" />显示已归档场景
       </label>
       <p v-if="scenarioNotice" role="status" class="meta">{{ scenarioNotice }}</p>
-      <p v-if="savedScenarios && !visibleScenarios.length" class="meta" role="status">暂无可用场景。</p>
+      <p v-if="savedScenarios && !visibleScenarios.length" class="meta" role="status">{{ searchText.trim() ? '没有匹配的场景。' : '暂无可用场景。' }}</p>
       <ul v-if="visibleScenarios.length">
         <li v-for="scenario in visibleScenarios" :key="scenario.id">
           <p><strong>{{ scenario.name }}</strong> <span class="meta">{{ scenario.as_of }} · {{ scenario.questions.length }} 轮</span></p>
