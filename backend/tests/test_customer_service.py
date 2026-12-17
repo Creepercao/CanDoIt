@@ -985,6 +985,14 @@ def test_saved_batch_comparison_requires_the_same_scenarios(api):
     third = save(reopened["draft_sha256"], ids)
     recovery = api.get(compare_path, headers=operator, params={"with_run_id": third}).json()
     assert recovery["left_handoffs"] == 2 and recovery["new_handoffs"] == 0
+    export = compare_path + "/report"
+    assert api.get(export, params={"with_run_id": first}).status_code == 401
+    assert api.get(export, headers=operator, params={"with_run_id": subset}).status_code == 409
+    result = api.get(export, headers=operator, params={"with_run_id": first})
+    assert result.headers["Cache-Control"] == "no-store"
+    assert f"customer-comparison-{first}-{second}.md" in result.headers["Content-Disposition"]
+    assert all(text in result.text for text in ("场景甲", "场景乙", "新增转人工", "699"))
+    assert "799" not in result.text
 
 
 def test_staff_can_replay_custom_turns_without_writing_draft_or_transcripts(api):

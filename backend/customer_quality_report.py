@@ -15,6 +15,34 @@ REPLAY_CHANGES = {"unchanged": "无变化", "citation": "仅引用变化", "repl
 IMPORT_DATE_MODES = {"keep": "保留原日期", "shift": "按生效日平移", "shift_end": "按失效日平移"}
 
 
+def render_batch_comparison(report):
+    lines = ["# 客服历史复测差异", "",
+             f"较早记录 #{report['before_run_id']} → 较晚记录 #{report['after_run_id']}", "",
+             *_table(["对照场景", "变化场景", "变化轮次", "仅引用变化", "新增转人工", "取消转人工"], [
+                 (report["scenario_count"], len(report["changes"]), report["changed_turns"],
+                  report["citation_only"], report["new_handoffs"], report["left_handoffs"]),
+             ])]
+    if not report["changes"]:
+        lines.append("两次复测的草稿答复与引用一致。")
+    for entry in report["changes"]:
+        lines.extend([f"## {_cell(entry['scenario']['name'])} · {entry['evaluation_date']}", ""])
+        rows = []
+        for turn in entry["turns"]:
+            label = REPLAY_CHANGES[turn["change"]]
+            if turn["new_handoff"]:
+                label = "新增转人工"
+            elif turn["left_handoff"]:
+                label = "取消转人工"
+            for side, version in (("previous", "较早"), ("current", "较晚")):
+                reply = turn[side]
+                citation = reply.get("citation") or {}
+                rows.append((turn["turn"], turn["query"], label, version, reply["text"],
+                             citation.get("rule_id"), citation.get("effective_date"),
+                             citation.get("start"), citation.get("end"), citation.get("excerpt")))
+        lines += _table(["轮次", "问题", "变化", "草稿", "回复", "引用版本", "核对日期", "生效日", "失效日", "引用原文"], rows)
+    return "\n".join(lines).rstrip() + "\n"
+
+
 def render_scenario_batch_report(report):
     results = report["results"]
     lines = ["# 客服场景批量复测报告", "",
