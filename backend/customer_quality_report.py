@@ -38,8 +38,10 @@ def render_batch_comparison(report):
                 citation = reply.get("citation") or {}
                 rows.append((turn["turn"], turn["query"], label, version, reply["text"],
                              citation.get("rule_id"), citation.get("effective_date"),
-                             citation.get("start"), citation.get("end"), citation.get("excerpt")))
-        lines += _table(["轮次", "问题", "变化", "草稿", "回复", "引用版本", "核对日期", "生效日", "失效日", "引用原文"], rows)
+                             citation.get("start"), citation.get("end"), citation.get("excerpt"),
+                             citation.get("snapshot_id"), citation.get("chunk_id")))
+        lines += _table(["轮次", "问题", "变化", "草稿", "回复", "引用版本", "核对日期", "生效日", "失效日",
+                         "引用原文", "快照", "片段"], rows)
     return "\n".join(lines).rstrip() + "\n"
 
 

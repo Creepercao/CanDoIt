@@ -70,6 +70,14 @@ async function compareRuns() {
   })
 }
 
+async function downloadComparison() {
+  const { before_run_id: before, after_run_id: after } = comparison.value
+  await props.perform(async () => {
+    const content = await props.request(`${basePath}/${before}/compare/report?with_run_id=${after}`)
+    emit('download-report', content, `customer-comparison-${before}-${after}.md`)
+  })
+}
+
 async function downloadRun() {
   await props.perform(async () => {
     const runId = opened.value.id
@@ -123,6 +131,7 @@ async function downloadRun() {
       <p v-else class="muted">当前列表暂无同一组场景的其他记录。</p>
       <section v-if="comparison" class="differences" aria-label="历史复测差异">
         <h4>记录 #{{ comparison.before_run_id }} 至 #{{ comparison.after_run_id }}</h4>
+        <button type="button" :disabled="busy" @click="downloadComparison">下载全部差异报告</button>
         <p role="status">对照 {{ comparison.scenario_count }} 个场景，{{ comparison.changed_turns }} 轮有变化 ·
           新增转人工 {{ comparison.new_handoffs }} 轮 · 取消转人工 {{ comparison.left_handoffs }} 轮 ·
           仅引用变化 {{ comparison.citation_only }} 轮</p>
