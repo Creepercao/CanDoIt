@@ -19,6 +19,19 @@ const nextBefore = ref(null)
 const opened = ref(null)
 const otherRunId = ref('')
 const comparison = ref(null)
+const turnFilter = ref('all')
+const visibleChanges = computed(() => {
+  const changes = comparison.value?.changes || []
+  if (turnFilter.value === 'all') return changes
+  return changes.map(entry => ({
+    ...entry,
+    turns: entry.turns.filter(turn => {
+      if (turnFilter.value === 'citation') return turn.change === 'citation'
+      if (turnFilter.value === 'new') return turn.new_handoff
+      return turn.left_handoff
+    }),
+  })).filter(entry => entry.turns.length)
+})
 const openedSummary = computed(() => runs.value?.find(run => run.id === opened.value?.id))
 const comparableRuns = computed(() => {
   if (!opened.value) return []
@@ -32,6 +45,7 @@ watch(opened, () => {
   comparison.value = null
 })
 watch(otherRunId, () => { comparison.value = null })
+watch(comparison, () => { turnFilter.value = 'all' })
 
 async function loadHistory(before = null) {
   await props.perform(async () => {
@@ -113,7 +127,16 @@ async function downloadRun() {
           新增转人工 {{ comparison.new_handoffs }} 轮 · 取消转人工 {{ comparison.left_handoffs }} 轮 ·
           仅引用变化 {{ comparison.citation_only }} 轮</p>
         <p v-if="!comparison.changes.length">草稿答复与引用无变化。</p>
-        <details v-for="entry in comparison.changes" :key="entry.scenario.id" open>
+        <label v-else>筛选变化轮次
+          <select v-model="turnFilter">
+            <option value="all">全部变化</option>
+            <option value="new">新增转人工</option>
+            <option value="left">取消转人工</option>
+            <option value="citation">仅引用变化</option>
+          </select>
+        </label>
+        <p v-if="comparison.changes.length && !visibleChanges.length" role="status">没有匹配的变化轮次。</p>
+        <details v-for="entry in visibleChanges" :key="entry.scenario.id" open>
           <summary>{{ entry.scenario.name }} · {{ entry.evaluation_date }}</summary>
           <div v-for="turn in entry.turns" :key="turn.turn" class="turn">
             <strong>第 {{ turn.turn }} 轮 · {{ turn.query }}</strong>
