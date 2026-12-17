@@ -134,6 +134,13 @@ def compare_draft_quality(current, proposed, *, as_of=DEMO_DATE):
             "current_catalog_sha256": before["catalog_sha256"], "proposed_catalog_sha256": after["catalog_sha256"]}
 
 
+def _reply_change(before, after):
+    fields = {key for key in before.keys() | after.keys() if before.get(key) != after.get(key)}
+    if not fields:
+        return "unchanged"
+    return "citation" if fields == {"citation"} else "reply"
+
+
 def replay_draft_conversation(current, proposed, questions, *, buyer, product, channel, as_of=DEMO_DATE):
     """Replay matching turns with independent state for the two rule catalogs."""
     def replay(rules):
@@ -147,10 +154,7 @@ def replay_draft_conversation(current, proposed, questions, *, buyer, product, c
     current_replies, proposed_replies = replay(current), replay(proposed)
     turns = []
     for question, before, after in zip(questions, current_replies, proposed_replies, strict=True):
-        fields = {key for key in before.keys() | after.keys() if before.get(key) != after.get(key)}
-        change = "unchanged"
-        if fields:
-            change = "citation" if fields == {"citation"} else "reply"
+        change = _reply_change(before, after)
         turns.append({"query": question, "current": before, "proposed": after, "change": change,
                       "new_handoff": before["kind"] != "handoff" and after["kind"] == "handoff"})
     return {"evaluation_date": as_of.isoformat(), "buyer": buyer, "product": product, "channel": channel,
@@ -177,8 +181,10 @@ def compare_saved_scenario_batches(first, second):
         turns = []
         for index, (old_turn, new_turn) in enumerate(zip(old["turns"], new["turns"], strict=True), start=1):
             previous, current = old_turn["proposed"], new_turn["proposed"]
-            if previous != current:
+            change = _reply_change(previous, current)
+            if change != "unchanged":
                 turns.append({"turn": index, "query": old_turn["query"], "previous": previous, "current": current,
+                              "change": change,
                               "new_handoff": previous["kind"] != "handoff" and current["kind"] == "handoff"})
         if turns:
             changes.append({"scenario": new["scenario"], "evaluation_date": new["evaluation_date"], "turns": turns})
