@@ -185,12 +185,16 @@ def compare_saved_scenario_batches(first, second):
             if change != "unchanged":
                 turns.append({"turn": index, "query": old_turn["query"], "previous": previous, "current": current,
                               "change": change,
-                              "new_handoff": previous["kind"] != "handoff" and current["kind"] == "handoff"})
+                              "new_handoff": previous["kind"] != "handoff" and current["kind"] == "handoff",
+                              "left_handoff": previous["kind"] == "handoff" and current["kind"] != "handoff"})
         if turns:
             changes.append({"scenario": new["scenario"], "evaluation_date": new["evaluation_date"], "turns": turns})
+    changed = [turn for item in changes for turn in item["turns"]]
     return {"before_run_id": before["id"], "after_run_id": after["id"], "scenario_count": len(prior),
-            "changes": changes, "changed_turns": sum(len(item["turns"]) for item in changes),
-            "new_handoffs": sum(turn["new_handoff"] for item in changes for turn in item["turns"])}
+            "changes": changes, "changed_turns": len(changed),
+            "citation_only": sum(turn["change"] == "citation" for turn in changed),
+            "left_handoffs": sum(turn["left_handoff"] for turn in changed),
+            "new_handoffs": sum(turn["new_handoff"] for turn in changed)}
 
 
 def _evaluate(cases, rules, turn, as_of):

@@ -972,11 +972,19 @@ def test_saved_batch_comparison_requires_the_same_scenarios(api):
     report = api.get(compare_path, headers=operator, params={"with_run_id": first}).json()
     assert (report["before_run_id"], report["after_run_id"], report["scenario_count"]) == (first, second, 2)
     assert report["changed_turns"] == report["new_handoffs"] == 2
+    assert report["left_handoffs"] == report["citation_only"] == 0
+    assert report["changes"][0]["turns"][0]["change"] == "reply"
     assert [item["scenario"]["id"] for item in report["changes"]] == ids
     assert report["changes"][0]["turns"][0]["current"]["kind"] == "handoff"
     assert "699" in report["changes"][0]["turns"][0]["previous"]["text"]
     for invalid in (subset, second):
         assert api.get(compare_path, headers=operator, params={"with_run_id": invalid}).status_code == 409
+    reopened = api.patch(draft_path, headers=operator, json={
+        **model, "body": "满 799 元赠旅行装。", "draft_sha256": updated["draft_sha256"],
+    }).json()
+    third = save(reopened["draft_sha256"], ids)
+    recovery = api.get(compare_path, headers=operator, params={"with_run_id": third}).json()
+    assert recovery["left_handoffs"] == 2 and recovery["new_handoffs"] == 0
 
 
 def test_staff_can_replay_custom_turns_without_writing_draft_or_transcripts(api):
