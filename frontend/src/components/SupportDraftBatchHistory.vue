@@ -110,13 +110,16 @@ async function downloadRun() {
       <section v-if="comparison" class="differences" aria-label="历史复测差异">
         <h4>记录 #{{ comparison.before_run_id }} 至 #{{ comparison.after_run_id }}</h4>
         <p role="status">对照 {{ comparison.scenario_count }} 个场景，{{ comparison.changed_turns }} 轮有变化 ·
-          新增转人工 {{ comparison.new_handoffs }} 轮</p>
+          新增转人工 {{ comparison.new_handoffs }} 轮 · 取消转人工 {{ comparison.left_handoffs }} 轮 ·
+          仅引用变化 {{ comparison.citation_only }} 轮</p>
         <p v-if="!comparison.changes.length">草稿答复与引用无变化。</p>
         <details v-for="entry in comparison.changes" :key="entry.scenario.id" open>
           <summary>{{ entry.scenario.name }} · {{ entry.evaluation_date }}</summary>
           <div v-for="turn in entry.turns" :key="turn.turn" class="turn">
             <strong>第 {{ turn.turn }} 轮 · {{ turn.query }}</strong>
             <p v-if="turn.new_handoff" class="muted">新增转人工</p>
+            <p v-else-if="turn.left_handoff" class="muted">取消转人工</p>
+            <p v-else class="muted">{{ turn.change === 'citation' ? '仅引用变化' : '回复变化' }}</p>
             <dl>
               <template v-for="[label, reply] in [['较早草稿', turn.previous], ['较晚草稿', turn.current]]" :key="label">
                 <dt>{{ label }}</dt>
@@ -125,6 +128,9 @@ async function downloadRun() {
                   <p v-if="reply.citation" class="muted">
                     规则 {{ reply.citation.rule_id }} · 核对日期 {{ reply.citation.effective_date }}
                     · {{ reply.citation.start }} 生效<span v-if="reply.citation.end">，{{ reply.citation.end }} 起失效</span>
+                  </p>
+                  <p v-if="turn.change === 'citation' && reply.citation" class="muted">
+                    快照 {{ reply.citation.snapshot_id }} · 片段 {{ reply.citation.chunk_id }}
                   </p>
                 </dd>
               </template>
