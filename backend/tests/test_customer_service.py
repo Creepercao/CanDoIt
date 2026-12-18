@@ -983,6 +983,20 @@ def test_saved_batch_comparison_requires_the_same_scenarios(api):
         **model, "body": "满 799 元赠旅行装。", "draft_sha256": updated["draft_sha256"],
     }).json()
     third = save(reopened["draft_sha256"], ids)
+    matching = {"matching_run_id": first, "limit": 1}
+    assert api.get(history, params=matching).status_code == 401
+    for invalid in (0, 2**63):
+        assert api.get(history, headers=operator, params={"matching_run_id": invalid}).status_code == 422
+    page = api.get(history, headers=operator, params=matching).json()
+    assert [run["id"] for run in page["runs"]] == [third] and page["next_before"] == third
+    older = api.get(history, headers=operator, params={**matching, "before": page["next_before"]}).json()
+    assert [run["id"] for run in older["runs"]] == [second] and older["next_before"] is None
+    assert api.get(history, headers=operator, params={"matching_run_id": subset}).json() == {
+        "runs": [], "next_before": None,
+    }
+    other = api.post(root, headers=operator, json=model).json()
+    other_history = f"{root}/{other['draft']['id']}/quality/scenarios/batch/runs"
+    assert api.get(other_history, headers=operator, params=matching).status_code == 404
     recovery = api.get(compare_path, headers=operator, params={"with_run_id": third}).json()
     assert recovery["left_handoffs"] == 2 and recovery["new_handoffs"] == 0
     export = compare_path + "/report"

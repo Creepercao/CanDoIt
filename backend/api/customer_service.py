@@ -555,10 +555,15 @@ def save_draft_scenario_batch(draft_id: UUID, request: ReviewedDraftScenarioBatc
 
 
 @router.get("/staff/rules/drafts/{draft_id}/quality/scenarios/batch/runs")
-def draft_scenario_batch_runs(draft_id: UUID, staff: Staff, limit: Annotated[int, Query(ge=1, le=50)] = 20,
-                              before: Annotated[int | None, Query(ge=1, le=2**63 - 1)] = None):
+def draft_scenario_batch_runs(
+    draft_id: UUID, staff: Staff, limit: Annotated[int, Query(ge=1, le=50)] = 20,
+    before: Annotated[int | None, Query(ge=1, le=2**63 - 1)] = None,
+    matching_run_id: Annotated[int | None, Query(ge=1, le=2**63 - 1)] = None,
+):
     try:
-        return staff.store.draft_batch_runs(draft_id.hex, limit=limit, before=before)
+        return staff.store.draft_batch_runs(
+            draft_id.hex, limit=limit, before=before, matching_run_id=matching_run_id,
+        )
     except LookupError as exc:
         raise HTTPException(404, str(exc)) from exc
 
