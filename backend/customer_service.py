@@ -1242,7 +1242,7 @@ class SupportStore:
         with self.connect() as db:
             return self._get_draft_batch_run(db, draft_id, run_id)
 
-    def draft_batch_runs(self, draft_id, *, limit, before=None):
+    def draft_batch_runs(self, draft_id, *, limit, before=None, matching_run_id=None):
         with self.connect() as db:
             db.execute("BEGIN")
             draft = self._rule_drafts(db, draft_id).fetchone()
@@ -1253,6 +1253,19 @@ class SupportStore:
             if before is not None:
                 query += " AND id < ?"
                 params += (before,)
+            if matching_run_id is not None:
+                reference = self._get_draft_batch_run(db, draft_id, matching_run_id)
+                ids = [item["scenario"]["id"] for item in reference["report"]["results"]]
+                # Match the complete set before pagination, regardless of replay order.
+                query += """
+                    AND id <> ? AND json_array_length(report, '$.results') = ?
+                    AND (
+                        SELECT COUNT(DISTINCT json_extract(item.value, '$.scenario.id'))
+                        FROM json_each(report, '$.results') AS item
+                        WHERE json_extract(item.value, '$.scenario.id') IN (SELECT value FROM json_each(?))
+                    ) = ?
+                """
+                params += (matching_run_id, len(ids), json.dumps(ids), len(ids))
             rows = db.execute(query + " ORDER BY id DESC LIMIT ?", (*params, limit + 1)).fetchall()
             snapshot = None
             if rows and not (draft["archived_at"] or draft["published_id"]):
