@@ -24,18 +24,24 @@ const noPrevious = ref(false)
 const otherRunId = ref('')
 const comparison = ref(null)
 const turnFilter = ref('all')
+const keyword = ref('')
 const visibleChanges = computed(() => {
   const changes = comparison.value?.changes || []
-  if (turnFilter.value === 'all') return changes
+  const term = keyword.value.trim().toLowerCase()
+  if (!term && turnFilter.value === 'all') return changes
   return changes.map(entry => ({
     ...entry,
     turns: entry.turns.filter(turn => {
+      if (term && ![entry.scenario.name, turn.query, turn.previous.text, turn.current.text]
+        .some(text => text?.toLowerCase().includes(term))) return false
+      if (turnFilter.value === 'all') return true
       if (turnFilter.value === 'citation') return turn.change === 'citation'
       if (turnFilter.value === 'new') return turn.new_handoff
       return turn.left_handoff
     }),
   })).filter(entry => entry.turns.length)
 })
+const visibleTurnCount = computed(() => visibleChanges.value.reduce((sum, entry) => sum + entry.turns.length, 0))
 const openedSummary = computed(() => runs.value?.find(run => run.id === opened.value?.id))
 const comparableRuns = computed(() => {
   if (!opened.value) return []
@@ -55,7 +61,11 @@ watch(opened, () => {
   comparison.value = null
 })
 watch(otherRunId, () => { comparison.value = null })
-watch(comparison, () => { turnFilter.value = 'all' })
+function clearFilters() {
+  turnFilter.value = 'all'
+  keyword.value = ''
+}
+watch(comparison, clearFilters)
 
 async function loadHistory(before = null) {
   await props.perform(async () => {
@@ -179,14 +189,21 @@ async function downloadRun() {
           新增转人工 {{ comparison.new_handoffs }} 轮 · 取消转人工 {{ comparison.left_handoffs }} 轮 ·
           仅引用变化 {{ comparison.citation_only }} 轮</p>
         <p v-if="!comparison.changes.length">草稿答复与引用无变化。</p>
-        <label v-else>筛选变化轮次
-          <select v-model="turnFilter">
-            <option value="all">全部变化</option>
-            <option value="new">新增转人工</option>
-            <option value="left">取消转人工</option>
-            <option value="citation">仅引用变化</option>
-          </select>
-        </label>
+        <div v-else class="compare-controls">
+          <label>筛选变化轮次
+            <select v-model="turnFilter">
+              <option value="all">全部变化</option>
+              <option value="new">新增转人工</option>
+              <option value="left">取消转人工</option>
+              <option value="citation">仅引用变化</option>
+            </select>
+          </label>
+          <label>搜索差异
+            <input v-model="keyword" type="search" placeholder="场景名、提问或前后答复" />
+          </label>
+          <button v-if="keyword || turnFilter !== 'all'" type="button" @click="clearFilters">清除差异筛选</button>
+        </div>
+        <p v-if="visibleChanges.length" role="status">当前显示 {{ visibleChanges.length }} 个场景，{{ visibleTurnCount }} 轮变化</p>
         <p v-if="comparison.changes.length && !visibleChanges.length" role="status">没有匹配的变化轮次。</p>
         <details v-for="entry in visibleChanges" :key="entry.scenario.id" open>
           <summary>{{ entry.scenario.name }} · {{ entry.evaluation_date }}</summary>
