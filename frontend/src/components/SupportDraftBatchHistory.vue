@@ -17,6 +17,9 @@ const basePath = `/rules/drafts/${props.draftId}/quality/scenarios/batch/runs`
 const runs = ref(null)
 const nextBefore = ref(null)
 const opened = ref(null)
+const extraMatches = ref([])
+const nextMatchBefore = ref(null)
+const searchedMatches = ref(false)
 const otherRunId = ref('')
 const comparison = ref(null)
 const turnFilter = ref('all')
@@ -36,11 +39,16 @@ const openedSummary = computed(() => runs.value?.find(run => run.id === opened.v
 const comparableRuns = computed(() => {
   if (!opened.value) return []
   const scenarioIds = new Set(opened.value.report.results.map(entry => entry.scenario.id))
-  return runs.value.filter(run => run.id !== opened.value.id &&
+  const local = runs.value.filter(run => run.id !== opened.value.id &&
     run.scenarios.length === scenarioIds.size && run.scenarios.every(scenario => scenarioIds.has(scenario.id)))
+  const byId = new Map([...local, ...extraMatches.value].map(run => [run.id, run]))
+  return [...byId.values()].sort((a, b) => b.id - a.id)
 })
 
 watch(opened, () => {
+  extraMatches.value = []
+  nextMatchBefore.value = null
+  searchedMatches.value = false
   otherRunId.value = ''
   comparison.value = null
 })
@@ -60,6 +68,17 @@ async function loadHistory(before = null) {
 async function openRun(runId) {
   await props.perform(async () => {
     opened.value = await props.request(`${basePath}/${runId}`)
+  })
+}
+
+async function loadMatches() {
+  await props.perform(async () => {
+    const search = new URLSearchParams({ matching_run_id: opened.value.id })
+    if (nextMatchBefore.value) search.set('before', nextMatchBefore.value)
+    const page = await props.request(`${basePath}?${search}`)
+    extraMatches.value.push(...page.runs)
+    nextMatchBefore.value = page.next_before
+    searchedMatches.value = true
   })
 }
 
@@ -117,6 +136,14 @@ async function downloadRun() {
         </button>
         <p v-else class="muted">草稿或规则目录已有更新，重新复测并保存后可绑定。</p>
       </template>
+      <div class="compare-controls">
+        <button v-if="!searchedMatches || nextMatchBefore" type="button" :disabled="busy" @click="loadMatches">
+          {{ searchedMatches ? '加载更早同组记录' : '跨页查找同组记录' }}
+        </button>
+        <small role="status">
+          {{ searchedMatches && !nextMatchBefore ? '全部历史' : '已加载' }}中有 {{ comparableRuns.length }} 条同组记录
+        </small>
+      </div>
       <div v-if="comparableRuns.length" class="compare-controls">
         <label>对照记录
           <select v-model="otherRunId" :disabled="busy">
@@ -128,7 +155,6 @@ async function downloadRun() {
         </label>
         <button type="button" :disabled="busy || !otherRunId" @click="compareRuns">对照草稿答复</button>
       </div>
-      <p v-else class="muted">当前列表暂无同一组场景的其他记录。</p>
       <section v-if="comparison" class="differences" aria-label="历史复测差异">
         <h4>记录 #{{ comparison.before_run_id }} 至 #{{ comparison.after_run_id }}</h4>
         <button type="button" :disabled="busy" @click="downloadComparison">下载全部差异报告</button>
