@@ -20,6 +20,7 @@ const opened = ref(null)
 const extraMatches = ref([])
 const nextMatchBefore = ref(null)
 const searchedMatches = ref(false)
+const noPrevious = ref(false)
 const otherRunId = ref('')
 const comparison = ref(null)
 const turnFilter = ref('all')
@@ -49,6 +50,7 @@ watch(opened, () => {
   extraMatches.value = []
   nextMatchBefore.value = null
   searchedMatches.value = false
+  noPrevious.value = false
   otherRunId.value = ''
   comparison.value = null
 })
@@ -82,10 +84,23 @@ async function loadMatches() {
   })
 }
 
-async function compareRuns() {
+async function fetchComparison() {
+  const search = new URLSearchParams({ with_run_id: otherRunId.value })
+  comparison.value = await props.request(`${basePath}/${opened.value.id}/compare?${search}`)
+}
+
+async function comparePrevious() {
   await props.perform(async () => {
-    const search = new URLSearchParams({ with_run_id: otherRunId.value })
-    comparison.value = await props.request(`${basePath}/${opened.value.id}/compare?${search}`)
+    const id = opened.value.id
+    const search = new URLSearchParams({ matching_run_id: id, before: id, limit: 1 })
+    const { runs: [previous] } = await props.request(`${basePath}?${search}`)
+    if (!previous) {
+      noPrevious.value = true
+      return
+    }
+    if (!comparableRuns.value.some(run => run.id === previous.id)) extraMatches.value.push(previous)
+    otherRunId.value = previous.id
+    await fetchComparison()
   })
 }
 
@@ -137,11 +152,13 @@ async function downloadRun() {
         <p v-else class="muted">草稿或规则目录已有更新，重新复测并保存后可绑定。</p>
       </template>
       <div class="compare-controls">
+        <small v-if="noPrevious" role="status">没有更早的同组记录。</small>
+        <button v-else type="button" :disabled="busy" @click="comparePrevious">与上一次同组记录对照</button>
         <button v-if="!searchedMatches || nextMatchBefore" type="button" :disabled="busy" @click="loadMatches">
           {{ searchedMatches ? '加载更早同组记录' : '跨页查找同组记录' }}
         </button>
         <small role="status">
-          {{ searchedMatches && !nextMatchBefore ? '全部历史' : '已加载' }}中有 {{ comparableRuns.length }} 条同组记录
+          {{ searchedMatches && !nextMatchBefore ? '全部历史中有' : '已加载' }} {{ comparableRuns.length }} 条同组记录
         </small>
       </div>
       <div v-if="comparableRuns.length" class="compare-controls">
@@ -153,7 +170,7 @@ async function downloadRun() {
             </option>
           </select>
         </label>
-        <button type="button" :disabled="busy || !otherRunId" @click="compareRuns">对照草稿答复</button>
+        <button type="button" :disabled="busy || !otherRunId" @click="perform(fetchComparison)">对照草稿答复</button>
       </div>
       <section v-if="comparison" class="differences" aria-label="历史复测差异">
         <h4>记录 #{{ comparison.before_run_id }} 至 #{{ comparison.after_run_id }}</h4>
