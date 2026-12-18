@@ -204,6 +204,10 @@ async function downloadRun() {
           <button v-if="keyword || turnFilter !== 'all'" type="button" @click="clearFilters">清除差异筛选</button>
         </div>
         <p v-if="visibleChanges.length" role="status">当前显示 {{ visibleChanges.length }} 个场景，{{ visibleTurnCount }} 轮变化</p>
+        <button v-if="canAttach && visibleChanges.length" type="button" :disabled="busy"
+          @click="emit('restore-selection', visibleChanges.map(entry => entry.scenario.id))">
+          仅勾选当前差异场景
+        </button>
         <p v-if="comparison.changes.length && !visibleChanges.length" role="status">没有匹配的变化轮次。</p>
         <details v-for="entry in visibleChanges" :key="entry.scenario.id" open>
           <summary>{{ entry.scenario.name }} · {{ entry.evaluation_date }}</summary>
