@@ -27,23 +27,31 @@ const otherRunId = ref('')
 const comparison = ref(null)
 const turnFilter = ref('all')
 const keyword = ref('')
+const searchTerm = computed(() => keyword.value.trim().toLowerCase())
+function matchesText(text) {
+  return typeof text === 'string' && text.toLowerCase().includes(searchTerm.value)
+}
+function matchesCitation(citation) {
+  return Boolean(searchTerm.value && citation && [
+    citation.rule_id, citation.excerpt, citation.snapshot_id, citation.chunk_id,
+  ].some(matchesText))
+}
 const productFilter = ref('')
 const channelFilter = ref('')
 const hasFilters = computed(() => Boolean(
-  keyword.value.trim() || turnFilter.value !== 'all' || productFilter.value || channelFilter.value
+  searchTerm.value || turnFilter.value !== 'all' || productFilter.value || channelFilter.value
 ))
 const visibleChanges = computed(() => {
   const changes = comparison.value?.changes || []
   if (!hasFilters.value) return changes
-  const term = keyword.value.trim().toLowerCase()
   const matching = changes.filter(entry =>
     (!productFilter.value || entry.product === productFilter.value) &&
     (!channelFilter.value || entry.channel === channelFilter.value))
   return matching.map(entry => ({
     ...entry,
     turns: entry.turns.filter(turn => {
-      if (term && ![entry.scenario.name, turn.query, turn.previous.text, turn.current.text]
-        .some(text => text?.toLowerCase().includes(term))) return false
+      if (searchTerm.value && ![entry.scenario.name, turn.query, turn.previous.text, turn.current.text].some(matchesText)
+        && !matchesCitation(turn.previous.citation) && !matchesCitation(turn.current.citation)) return false
       if (turnFilter.value === 'all') return true
       if (turnFilter.value === 'citation') return turn.change === 'citation'
       if (turnFilter.value === 'new') return turn.new_handoff
@@ -223,7 +231,7 @@ async function downloadRun() {
             </select>
           </label>
           <label>搜索差异
-            <input v-model="keyword" type="search" placeholder="场景名、提问或前后答复" />
+            <input v-model="keyword" type="search" placeholder="场景、提问、答复或引用" />
           </label>
           <button v-if="hasFilters" type="button" @click="clearFilters">清除差异筛选</button>
         </div>
@@ -250,9 +258,12 @@ async function downloadRun() {
                     规则 {{ reply.citation.rule_id }} · 核对日期 {{ reply.citation.effective_date }}
                     · {{ reply.citation.start }} 生效<span v-if="reply.citation.end">，{{ reply.citation.end }} 起失效</span>
                   </p>
-                  <p v-if="turn.change === 'citation' && reply.citation" class="muted">
-                    快照 {{ reply.citation.snapshot_id }} · 片段 {{ reply.citation.chunk_id }}
-                  </p>
+                  <details v-if="reply.citation" class="muted"
+                    :open="turn.change === 'citation' || matchesCitation(reply.citation)">
+                    <summary>引用原文与编号</summary>
+                    <p>{{ reply.citation.excerpt }}</p>
+                    <p>快照 {{ reply.citation.snapshot_id }} · 片段 {{ reply.citation.chunk_id }}</p>
+                  </details>
                 </dd>
               </template>
             </dl>
