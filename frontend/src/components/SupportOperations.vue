@@ -578,6 +578,7 @@ function timeLabel(value) {
               :products="products" :channels="channels" :request="request" :perform="perform" :busy="busy"
               @select-date="selectDraftDate" @download-report="downloadMarkdown" @open-version="openRuleVersion" />
             <SupportDraftBatchHistory :key="preview.draft.id" :draft-id="preview.draft.id"
+              :products="products" :channels="channels"
               :can-attach="preview.state === 'ready'" :attached-run-id="publicationBatch?.id"
               :request="request" :perform="perform" :format-time="timeLabel" :busy="busy"
               @download-report="downloadMarkdown" @attach-run="publicationBatch = $event"

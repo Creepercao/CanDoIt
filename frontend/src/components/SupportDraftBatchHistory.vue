@@ -7,6 +7,8 @@ const props = defineProps({
   request: { type: Function, required: true },
   perform: { type: Function, required: true },
   formatTime: { type: Function, required: true },
+  products: { type: Object, required: true },
+  channels: { type: Object, required: true },
   canAttach: Boolean,
   attachedRunId: { type: Number, default: null },
   busy: Boolean,
@@ -25,11 +27,19 @@ const otherRunId = ref('')
 const comparison = ref(null)
 const turnFilter = ref('all')
 const keyword = ref('')
+const productFilter = ref('')
+const channelFilter = ref('')
+const hasFilters = computed(() => Boolean(
+  keyword.value.trim() || turnFilter.value !== 'all' || productFilter.value || channelFilter.value
+))
 const visibleChanges = computed(() => {
   const changes = comparison.value?.changes || []
+  if (!hasFilters.value) return changes
   const term = keyword.value.trim().toLowerCase()
-  if (!term && turnFilter.value === 'all') return changes
-  return changes.map(entry => ({
+  const matching = changes.filter(entry =>
+    (!productFilter.value || entry.product === productFilter.value) &&
+    (!channelFilter.value || entry.channel === channelFilter.value))
+  return matching.map(entry => ({
     ...entry,
     turns: entry.turns.filter(turn => {
       if (term && ![entry.scenario.name, turn.query, turn.previous.text, turn.current.text]
@@ -64,6 +74,8 @@ watch(otherRunId, () => { comparison.value = null })
 function clearFilters() {
   turnFilter.value = 'all'
   keyword.value = ''
+  productFilter.value = ''
+  channelFilter.value = ''
 }
 watch(comparison, clearFilters)
 
@@ -198,10 +210,22 @@ async function downloadRun() {
               <option value="citation">仅引用变化</option>
             </select>
           </label>
+          <label>对照商品
+            <select v-model="productFilter">
+              <option value="">全部商品</option>
+              <option v-for="(name, id) in products" :key="id" :value="id">{{ name }}</option>
+            </select>
+          </label>
+          <label>对照渠道
+            <select v-model="channelFilter">
+              <option value="">全部渠道</option>
+              <option v-for="(name, id) in channels" :key="id" :value="id">{{ name }}</option>
+            </select>
+          </label>
           <label>搜索差异
             <input v-model="keyword" type="search" placeholder="场景名、提问或前后答复" />
           </label>
-          <button v-if="keyword || turnFilter !== 'all'" type="button" @click="clearFilters">清除差异筛选</button>
+          <button v-if="hasFilters" type="button" @click="clearFilters">清除差异筛选</button>
         </div>
         <p v-if="visibleChanges.length" role="status">当前显示 {{ visibleChanges.length }} 个场景，{{ visibleTurnCount }} 轮变化</p>
         <button v-if="canAttach && visibleChanges.length" type="button" :disabled="busy"
@@ -211,6 +235,7 @@ async function downloadRun() {
         <p v-if="comparison.changes.length && !visibleChanges.length" role="status">没有匹配的变化轮次。</p>
         <details v-for="entry in visibleChanges" :key="entry.scenario.id" open>
           <summary>{{ entry.scenario.name }} · {{ entry.evaluation_date }}</summary>
+          <p class="muted">顾客 {{ entry.buyer.toUpperCase() }} · {{ products[entry.product] }} · {{ channels[entry.channel] }}</p>
           <div v-for="turn in entry.turns" :key="turn.turn" class="turn">
             <strong>第 {{ turn.turn }} 轮 · {{ turn.query }}</strong>
             <p v-if="turn.new_handoff" class="muted">新增转人工</p>
