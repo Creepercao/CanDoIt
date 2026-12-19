@@ -134,11 +134,16 @@ async function comparePrevious() {
   })
 }
 
-async function downloadComparison() {
+async function downloadComparison(filtered = false) {
   const { before_run_id: before, after_run_id: after } = comparison.value
   await props.perform(async () => {
-    const content = await props.request(`${basePath}/${before}/compare/report?with_run_id=${after}`)
-    emit('download-report', content, `customer-comparison-${before}-${after}.md`)
+    const path = `${basePath}/${before}/compare/report?with_run_id=${after}`
+    const selection = filtered ? {
+      turns: visibleChanges.value.flatMap(entry =>
+        entry.turns.map(turn => ({ scenario_id: entry.scenario.id, turn: turn.turn }))),
+    } : undefined
+    const content = await props.request(path, filtered ? 'post' : 'get', selection)
+    emit('download-report', content, `customer-comparison-${before}-${after}${filtered ? '-filtered' : ''}.md`)
   })
 }
 
@@ -204,7 +209,7 @@ async function downloadRun() {
       </div>
       <section v-if="comparison" class="differences" aria-label="历史复测差异">
         <h4>记录 #{{ comparison.before_run_id }} 至 #{{ comparison.after_run_id }}</h4>
-        <button type="button" :disabled="busy" @click="downloadComparison">下载全部差异报告</button>
+        <button type="button" :disabled="busy" @click="downloadComparison()">下载全部差异报告</button>
         <p role="status">对照 {{ comparison.scenario_count }} 个场景，{{ comparison.changed_turns }} 轮有变化 ·
           新增转人工 {{ comparison.new_handoffs }} 轮 · 取消转人工 {{ comparison.left_handoffs }} 轮 ·
           仅引用变化 {{ comparison.citation_only }} 轮</p>
@@ -236,6 +241,9 @@ async function downloadRun() {
           <button v-if="hasFilters" type="button" @click="clearFilters">清除差异筛选</button>
         </div>
         <p v-if="visibleChanges.length" role="status">当前显示 {{ visibleChanges.length }} 个场景，{{ visibleTurnCount }} 轮变化</p>
+        <button v-if="hasFilters && visibleTurnCount" type="button" :disabled="busy" @click="downloadComparison(true)">
+          下载当前筛选结果
+        </button>
         <button v-if="canAttach && visibleChanges.length" type="button" :disabled="busy"
           @click="emit('restore-selection', visibleChanges.map(entry => entry.scenario.id))">
           仅勾选当前差异场景
