@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field, StringConstraints, field_validator
 
 from backend.customer_quality import (
     compare_draft_quality, compare_saved_scenario_batches, replay_draft_conversation, review_draft_boundaries, run_quality,
+    select_comparison_turns,
 )
 from backend.customer_quality_report import (
     render_batch_comparison, render_boundary_report, render_quality_report, render_scenario_batch_report,
@@ -118,6 +119,15 @@ class ReplayDraftScenarios(ReplayDraftScenario):
         if len(value) != len(set(value)):
             raise ValueError("请选择不同的试跑场景。")
         return value
+
+
+class ComparisonTurn(BaseModel, extra="forbid"):
+    scenario_id: UUID
+    turn: Annotated[int, Field(strict=True, ge=1, le=6)]
+
+
+class ComparisonSelection(BaseModel, extra="forbid"):
+    turns: Annotated[list[ComparisonTurn], Field(min_length=1, max_length=12 * 6)]
 
 
 class ReviewedDraftScenarioBatch(ReplayDraftScenarios):
@@ -599,6 +609,18 @@ def export_batch_comparison(draft_id: UUID, run_id: BatchRunId, staff: Staff,
     report = compare_draft_scenario_batches(draft_id, run_id, staff, with_run_id)
     filename = f"customer-comparison-{report['before_run_id']}-{report['after_run_id']}.md"
     return markdown_download(render_batch_comparison(report), filename)
+
+
+@router.post("/staff/rules/drafts/{draft_id}/quality/scenarios/batch/runs/{run_id}/compare/report")
+def export_selected_comparison(draft_id: UUID, run_id: BatchRunId, staff: Staff, request: ComparisonSelection,
+                               with_run_id: Annotated[int, Query(ge=1, le=2**63 - 1)]):
+    report = compare_draft_scenario_batches(draft_id, run_id, staff, with_run_id)
+    try:
+        selected = select_comparison_turns(report, [(item.scenario_id.hex, item.turn) for item in request.turns])
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    filename = f"customer-comparison-{report['before_run_id']}-{report['after_run_id']}-filtered.md"
+    return markdown_download(render_batch_comparison(selected), filename)
 
 
 @router.patch("/staff/rules/drafts/{draft_id}/quality/scenarios/{scenario_id}/archive")

@@ -1011,6 +1011,23 @@ def test_saved_batch_comparison_requires_the_same_scenarios(api):
     assert all(text in result.text for text in ("模拟顾客", "舒缓面霜", "品牌商城"))
     assert "799" not in result.text
 
+    selected_path = f"{export}?with_run_id={first}"
+    item = {"scenario_id": ids[1], "turn": 1}
+    payload = {"turns": [item]}
+    assert api.post(selected_path, json=payload).status_code == 401
+    for invalid in ([], [item] * 73, [{**item, "turn": True}], [{**item, "text": "伪造答复"}]):
+        assert api.post(selected_path, headers=operator, json={"turns": invalid}).status_code == 422
+    for stale in ([item, item], [item, {**item, "turn": 2}]):
+        assert api.post(selected_path, headers=operator, json={"turns": stale}).status_code == 409
+    assert api.post(f"{export}?with_run_id={subset}", headers=operator, json=payload).status_code == 409
+    selected = api.post(selected_path, headers=operator, json=payload)
+    assert selected.status_code == 200 and selected.headers["Cache-Control"] == "no-store"
+    assert f"customer-comparison-{first}-{second}-filtered.md" in selected.headers["Content-Disposition"]
+    assert "原对照共 2 轮变化，本报告仅含所选的 1 轮" in selected.text
+    assert "场景甲" not in selected.text and "场景乙" in selected.text and "699" in selected.text
+    assert "| 2 | 1 | 1 | 0 | 1 | 0 |" in selected.text
+    assert api.get(selected_path, headers=operator).text == result.text
+
 
 def test_staff_can_replay_custom_turns_without_writing_draft_or_transcripts(api):
     buyer, _ = session(api)

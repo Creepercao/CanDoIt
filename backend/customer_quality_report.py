@@ -16,12 +16,17 @@ IMPORT_DATE_MODES = {"keep": "保留原日期", "shift": "按生效日平移", "
 
 
 def render_batch_comparison(report):
-    lines = ["# 客服历史复测差异", "",
-             f"较早记录 #{report['before_run_id']} → 较晚记录 #{report['after_run_id']}", "",
-             *_table(["对照场景", "变化场景", "变化轮次", "仅引用变化", "新增转人工", "取消转人工"], [
-                 (report["scenario_count"], len(report["changes"]), report["changed_turns"],
-                  report["citation_only"], report["new_handoffs"], report["left_handoffs"]),
-             ])]
+    filtered = "total_changed_turns" in report
+    title = "# 客服历史复测差异" + ("（筛选结果）" if filtered else "")
+    lines = [title, "", f"较早记录 #{report['before_run_id']} → 较晚记录 #{report['after_run_id']}", ""]
+    if filtered:
+        lines += [f"原对照共 {report['total_changed_turns']} 轮变化，本报告仅含所选的 {report['changed_turns']} 轮。"
+                  "轮次编号沿用原对话。", ""]
+    headers = ["原对照场景", "选中场景", "选中轮次"] if filtered else ["对照场景", "变化场景", "变化轮次"]
+    lines += _table([*headers, "仅引用变化", "新增转人工", "取消转人工"], [
+        (report["scenario_count"], len(report["changes"]), report["changed_turns"],
+         report["citation_only"], report["new_handoffs"], report["left_handoffs"]),
+    ])
     if not report["changes"]:
         lines.append("两次复测的草稿答复与引用一致。")
     for entry in report["changes"]:
