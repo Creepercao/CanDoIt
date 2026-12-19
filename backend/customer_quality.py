@@ -189,12 +189,32 @@ def compare_saved_scenario_batches(first, second):
                               "left_handoff": previous["kind"] == "handoff" and current["kind"] != "handoff"})
         if turns:
             changes.append({"scenario": new["scenario"], **{key: new[key] for key in context}, "turns": turns})
-    changed = [turn for item in changes for turn in item["turns"]]
     return {"before_run_id": before["id"], "after_run_id": after["id"], "scenario_count": len(prior),
-            "changes": changes, "changed_turns": len(changed),
+            **_comparison_summary(changes)}
+
+
+def _comparison_summary(changes):
+    changed = [turn for item in changes for turn in item["turns"]]
+    return {"changes": changes, "changed_turns": len(changed),
             "citation_only": sum(turn["change"] == "citation" for turn in changed),
             "left_handoffs": sum(turn["left_handoff"] for turn in changed),
             "new_handoffs": sum(turn["new_handoff"] for turn in changed)}
+
+
+def select_comparison_turns(report, selection):
+    """Keep saved order and original turn numbers, rejecting stale or ambiguous selections."""
+    wanted = set(selection)
+    if not wanted or len(wanted) != len(selection):
+        raise ValueError("请选择不重复的差异轮次。")
+    changes = []
+    for entry in report["changes"]:
+        turns = [turn for turn in entry["turns"] if (entry["scenario"]["id"], turn["turn"]) in wanted]
+        if turns:
+            changes.append({**entry, "turns": turns})
+    summary = _comparison_summary(changes)
+    if summary["changed_turns"] != len(wanted):
+        raise ValueError("所选轮次不在本次差异中，请重新对照。")
+    return {**report, "total_changed_turns": report["changed_turns"], **summary}
 
 
 def _evaluate(cases, rules, turn, as_of):

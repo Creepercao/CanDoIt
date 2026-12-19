@@ -6,6 +6,25 @@ from backend import customer_quality
 from backend.customer_service import RULES
 
 
+def test_select_comparison_turns_recounts_only_matching_scenario_turn_pairs():
+    def turn(index, change="reply", new=False, left=False):
+        return {"turn": index, "change": change, "new_handoff": new, "left_handoff": left}
+
+    report = {"scenario_count": 3, "changed_turns": 4, "new_handoffs": 2, "changes": [
+        {"scenario": {"id": "a"}, "turns": [turn(1, new=True), turn(3, "citation")]},
+        {"scenario": {"id": "b"}, "turns": [turn(1, left=True), turn(2, new=True)]},
+    ]}
+    selected = customer_quality.select_comparison_turns(report, [("b", 1), ("a", 3)])
+    assert [(item["scenario"]["id"], [t["turn"] for t in item["turns"]])
+            for item in selected["changes"]] == [("a", [3]), ("b", [1])]
+    assert selected["changed_turns"] == 2 and selected["total_changed_turns"] == 4
+    assert selected["new_handoffs"] == 0 and selected["left_handoffs"] == selected["citation_only"] == 1
+    assert report["new_handoffs"] == 2 and len(report["changes"][0]["turns"]) == 2
+    for invalid in ([], [("a", 1), ("a", 1)], [("b", 1), ("a", 2)], [("unknown", 3)]):
+        with pytest.raises(ValueError):
+            customer_quality.select_comparison_turns(report, invalid)
+
+
 def test_draft_conversation_distinguishes_citation_changes_and_handoffs():
     base = next(rule for rule in RULES if rule[0] == "gift-nov-current")
     questions = ["当前活动有什么赠品？", "DEMO-1001 下单时有什么赠品？"]
