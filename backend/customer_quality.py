@@ -188,7 +188,7 @@ def compare_saved_scenario_batches(first, second):
                               "new_handoff": previous["kind"] != "handoff" and current["kind"] == "handoff",
                               "left_handoff": previous["kind"] == "handoff" and current["kind"] != "handoff"})
         if turns:
-            changes.append({"scenario": new["scenario"], "evaluation_date": new["evaluation_date"], "turns": turns})
+            changes.append({"scenario": new["scenario"], **{key: new[key] for key in context}, "turns": turns})
     changed = [turn for item in changes for turn in item["turns"]]
     return {"before_run_id": before["id"], "after_run_id": after["id"], "scenario_count": len(prior),
             "changes": changes, "changed_turns": len(changed),

@@ -975,6 +975,8 @@ def test_saved_batch_comparison_requires_the_same_scenarios(api):
     assert report["left_handoffs"] == report["citation_only"] == 0
     assert report["changes"][0]["turns"][0]["change"] == "reply"
     assert [item["scenario"]["id"] for item in report["changes"]] == ids
+    for entry in report["changes"]:
+        assert (entry["buyer"], entry["product"], entry["channel"]) == ("a", "cream", "web")
     assert report["changes"][0]["turns"][0]["current"]["kind"] == "handoff"
     assert "699" in report["changes"][0]["turns"][0]["previous"]["text"]
     for invalid in (subset, second):
@@ -1006,6 +1008,7 @@ def test_saved_batch_comparison_requires_the_same_scenarios(api):
     assert result.headers["Cache-Control"] == "no-store"
     assert f"customer-comparison-{first}-{second}.md" in result.headers["Content-Disposition"]
     assert all(text in result.text for text in ("场景甲", "场景乙", "新增转人工", "699"))
+    assert all(text in result.text for text in ("模拟顾客", "舒缓面霜", "品牌商城"))
     assert "799" not in result.text
 
 

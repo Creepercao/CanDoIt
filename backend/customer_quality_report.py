@@ -26,6 +26,9 @@ def render_batch_comparison(report):
         lines.append("两次复测的草稿答复与引用一致。")
     for entry in report["changes"]:
         lines.extend([f"## {_cell(entry['scenario']['name'])} · {entry['evaluation_date']}", ""])
+        lines += _table(["模拟顾客", "商品", "渠道"], [
+            (entry["buyer"].upper(), PRODUCTS[entry["product"]], CHANNELS[entry["channel"]]),
+        ])
         rows = []
         for turn in entry["turns"]:
             label = REPLAY_CHANGES[turn["change"]]
