@@ -36,6 +36,7 @@ const replayPanel = ref(null)
 const selectedScenarioIds = ref([])
 const pendingRestoreIds = ref([])
 const approvedArchives = ref([])
+const needsRestoreRefresh = ref(false)
 const restorePlan = computed(() => planScenarioRestore(
   pendingRestoreIds.value, savedScenarios.value || [], approvedArchives.value
 ))
@@ -114,14 +115,17 @@ function replayInput() {
 
 async function refreshSavedScenarios() {
   savedScenarios.value = await props.request(scenarioPath)
-  return new Set(savedScenarios.value.filter(scenario => !scenario.archived_at).map(scenario => scenario.id))
+  needsRestoreRefresh.value = false
+  const available = new Set(savedScenarios.value.filter(scenario => !scenario.archived_at).map(scenario => scenario.id))
+  const retained = selectedScenarioIds.value.filter(id => available.has(id))
+  if (retained.length !== selectedScenarioIds.value.length) selectedScenarioIds.value = retained
+  return available
 }
 
 async function loadScenarios() {
   await props.perform(async () => {
-    const available = await refreshSavedScenarios()
-    selectedScenarioIds.value = selectedScenarioIds.value.filter(id => available.has(id))
-    scenarioNotice.value = ''
+    await refreshSavedScenarios()
+    scenarioNotice.value = pendingRestoreIds.value.length ? '场景状态已刷新，请重新确认要取消归档的场景。' : ''
   })
 }
 
@@ -144,9 +148,6 @@ async function restoreBatchSelection(scenarioIds, allowPartial = false) {
     } else {
       pendingRestoreIds.value = scenarioIds
       scenarioNotice.value = ''
-      if (selectedScenarioIds.value.some(id => !available.has(id))) {
-        selectedScenarioIds.value = selectedScenarioIds.value.filter(id => available.has(id))
-      }
     }
     replayPanel.value.open = true
     replayPanel.value.querySelector('summary').focus()
@@ -156,11 +157,21 @@ async function restoreBatchSelection(scenarioIds, allowPartial = false) {
 async function confirmSelection() {
   await props.perform(async () => {
     const plan = restorePlan.value
-    const confirmed = await props.request(`${scenarioPath}/batch/restore`, 'post', {
-      draft_sha256: props.draftHash,
-      scenario_ids: plan.selected,
-      restore_archives: plan.restoreArchives,
-    })
+    let confirmed
+    try {
+      confirmed = await props.request(`${scenarioPath}/batch/restore`, 'post', {
+        draft_sha256: props.draftHash,
+        scenario_ids: plan.selected,
+        restore_archives: plan.restoreArchives,
+      })
+    } catch (error) {
+      if ([404, 409].includes(error.response?.status)) {
+        approvedArchives.value = []
+        needsRestoreRefresh.value = true
+        scenarioNotice.value = ''
+      }
+      throw error
+    }
     const byId = new Map(confirmed.map(row => [row.id, row]))
     savedScenarios.value = savedScenarios.value.map(row => byId.get(row.id) || row)
     const skipped = pendingRestoreIds.value.length - confirmed.length
@@ -301,15 +312,17 @@ async function setScenarioArchived(scenario, archived) {
         <p v-if="restorePlan.missing.length" class="validation">找不到 {{ restorePlan.missing.length }} 个场景，将跳过。</p>
         <p v-if="restorePlan.archived.length" class="meta">勾选要取消归档的场景。未勾选的保持归档。</p>
         <label v-for="row in restorePlan.archived" :key="row.id" class="archive-toggle">
-          <input v-model="approvedArchives" type="checkbox" :value="row.id" :disabled="busy" />
+          <input v-model="approvedArchives" type="checkbox" :value="row.id" :disabled="busy || needsRestoreRefresh" />
           {{ row.name }} · {{ row.as_of }} · {{ products[row.product] }} · {{ channels[row.channel] }}
         </label>
+        <p v-if="needsRestoreRefresh" class="validation" role="alert">本次未替换勾选，请重新核对场景。若草稿已更新，请重新打开草稿。</p>
         <div class="scope">
-          <button type="button" :disabled="busy || !restorePlan.selected.length" @click="confirmSelection">
+          <button type="button" :disabled="busy || needsRestoreRefresh || !restorePlan.selected.length" @click="confirmSelection">
             <template v-if="approvedArchives.length">取消归档 {{ approvedArchives.length }} 个并勾选共 {{ restorePlan.selected.length }} 个场景</template>
             <template v-else>仅勾选可用的 {{ restorePlan.selected.length }} 个场景</template>
           </button>
-          <button type="button" :disabled="busy" @click="pendingRestoreIds = []">取消替换</button>
+          <button type="button" :disabled="busy" @click="loadScenarios">重新核对场景</button>
+          <button type="button" :disabled="busy" @click="pendingRestoreIds = []; scenarioNotice = ''">取消替换</button>
         </div>
       </section>
       <p v-if="savedScenarios && !visibleScenarios.length" class="meta" role="status">{{ searchText.trim() || filterProduct || filterChannel || filterOrigin ? '当前条件下没有可见场景。' : '暂无可用场景。' }}</p>
