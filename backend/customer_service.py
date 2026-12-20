@@ -1072,6 +1072,25 @@ class SupportStore:
                 db.execute("DELETE FROM support_rule_draft_scenario_archives WHERE scenario_id = ?", (scenario_id,))
             return self._get_draft_scenario(db, draft_id, scenario_id)
 
+    def restore_draft_scenarios(self, draft_id, reviewed_hash, scenario_ids, restore_archives):
+        """Check the reviewed selection and restore only explicitly approved archives."""
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            draft = self._draft_for_replay(db, draft_id)
+            if self._draft_hash(draft) != reviewed_hash:
+                raise ValueError("草稿已更新，请重新打开后恢复场景。")
+            self._validate_rule_change(self._rules(db), draft["base_rule_id"], draft["starts_at"], draft["ends_at"])
+            if not restore_archives.keys() <= set(scenario_ids):
+                raise ValueError("只能恢复本次已选中的场景。")
+            scenarios = [self._get_draft_scenario(db, draft_id, key) for key in scenario_ids]
+            for scenario in scenarios:
+                if scenario["archived_at"] != restore_archives.get(scenario["id"]):
+                    raise ValueError("场景归档状态已变化，请刷新后重新确认。")
+            db.executemany("""
+                DELETE FROM support_rule_draft_scenario_archives WHERE scenario_id = ? AND archived_at = ?
+            """, restore_archives.items())
+            return [{**scenario, "archived_at": None} for scenario in scenarios]
+
     def _scenario_import_plan(self, db, draft_id, reviewed_hash, version_id, scenario_ids, date_mode, overrides=None):
         draft = self._draft_for_replay(db, draft_id)
         if self._draft_hash(draft) != reviewed_hash:

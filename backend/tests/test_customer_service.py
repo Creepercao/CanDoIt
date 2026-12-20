@@ -866,6 +866,24 @@ def test_saved_scenario_replays_new_draft_content_with_original_context(api, tmp
     assert snapshot[2] == updated["draft_sha256"]
 
 
+def test_restore_draft_scenarios_checks_the_entire_selection_before_writing(tmp_path):
+    store = SupportStore(tmp_path / "support.sqlite")
+    editor = store.staff_id(store.start_staff())
+    draft = store.save_rule_draft("gift-live", "2026-11-24", None, "满赠规则草案。", staff_id=editor)
+    digest = store.draft_quality_catalogs(draft)[2]
+    first, second, active = [store.save_draft_scenario(draft, digest, name, {"questions": ["有什么赠品？"]})
+                             for name in ("甲", "乙", "丙")]
+    a, b, c = first["id"], second["id"], active["id"]
+    stamps = {key: store.set_draft_scenario_archived(draft, key, True)["archived_at"] for key in (a, b)}
+    original = store.draft_scenarios(draft)
+    for selection, approvals in (([a], stamps), ([a, b], {a: stamps[a]}), ([a, b], {**stamps, b: "outdated"})):
+        with pytest.raises(ValueError):
+            store.restore_draft_scenarios(draft, digest, selection, approvals)
+        assert store.draft_scenarios(draft) == original
+    assert store.restore_draft_scenarios(draft, digest, [c, a], {a: stamps[a]}) == [active, first]
+    assert store.draft_scenarios(draft) == [active, {**second, "archived_at": stamps[b]}, first]
+
+
 def test_batch_replay_preserves_order_and_each_saved_date(api, tmp_path):
     operator = staff_session(api)
     root = PREFIX + "/staff/rules/drafts"
