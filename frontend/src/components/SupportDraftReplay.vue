@@ -2,6 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import SupportReplayResult from './SupportReplayResult.vue'
 import SupportScenarioOrigin from './SupportScenarioOrigin.vue'
+import { planScenarioRestore } from '../utils/supportScenarioRestore.js'
 
 const props = defineProps({
   draftId: { type: String, required: true },
@@ -33,6 +34,8 @@ const filterOrigin = ref('')
 const scenarioNotice = ref('')
 const replayPanel = ref(null)
 const selectedScenarioIds = ref([])
+const pendingRestoreIds = ref([])
+const restorePlan = computed(() => planScenarioRestore(pendingRestoreIds.value, savedScenarios.value || []))
 const batchResult = ref(null)
 const resultFilter = ref('all')
 const visibleResults = computed(() => (batchResult.value?.results || []).filter(entry => {
@@ -118,22 +121,43 @@ async function loadScenarios() {
   })
 }
 
+function applySelection(ids, total) {
+  pendingRestoreIds.value = []
+  clearFilters()
+  selectedScenarioIds.value = ids
+  batchResult.value = null
+  scenarioNotice.value = ids.length === total
+    ? `已恢复 ${ids.length} 个场景，可按当前草稿重新复测。`
+    : `已选中 ${ids.length} 个可复测场景，跳过 ${total - ids.length} 个不可用场景。`
+}
+
 async function restoreBatchSelection(scenarioIds, allowPartial = false) {
   await props.perform(async () => {
     const available = await refreshSavedScenarios()
     const active = scenarioIds.filter(id => available.has(id))
-    const allAvailable = active.length === scenarioIds.length
-    clearFilters()
-    selectedScenarioIds.value = allAvailable || allowPartial ? active : []
-    batchResult.value = null
-    scenarioNotice.value = allAvailable
-      ? `已恢复 ${scenarioIds.length} 个场景，可按当前草稿重新复测。`
-      : '该批次有不可用的场景，请检查归档状态后再恢复。'
-    if (allowPartial && !allAvailable) {
-      scenarioNotice.value = `已选中 ${active.length} 个可复测场景，跳过 ${scenarioIds.length - active.length} 个不可用场景。`
+    if (allowPartial || active.length === scenarioIds.length) {
+      applySelection(active, scenarioIds.length)
+    } else {
+      pendingRestoreIds.value = scenarioIds
+      scenarioNotice.value = ''
+      if (selectedScenarioIds.value.some(id => !available.has(id))) {
+        selectedScenarioIds.value = selectedScenarioIds.value.filter(id => available.has(id))
+      }
     }
     replayPanel.value.open = true
     replayPanel.value.querySelector('summary').focus()
+  })
+}
+
+async function confirmSelection() {
+  await props.perform(async () => {
+    const plan = restorePlan.value
+    await props.request(`${scenarioPath}/batch/restore`, 'post', {
+      draft_sha256: props.draftHash,
+      scenario_ids: plan.selected,
+      restore_archives: plan.restoreArchives,
+    })
+    applySelection(plan.selected, pendingRestoreIds.value.length)
   })
 }
 
@@ -260,6 +284,18 @@ async function setScenarioArchived(scenario, archived) {
         <input v-model="showArchived" type="checkbox" />显示已归档场景
       </label>
       <p v-if="scenarioNotice" role="status" class="meta">{{ scenarioNotice }}</p>
+      <section v-if="pendingRestoreIds.length" class="restore-review" aria-label="核对历史场景">
+        <strong>核对历史场景</strong>
+        <p>本次共 {{ pendingRestoreIds.length }} 个场景，{{ restorePlan.archived.length }} 个已归档。确认后将替换当前勾选。</p>
+        <p v-if="restorePlan.missing.length" class="validation">找不到 {{ restorePlan.missing.length }} 个场景，将跳过。</p>
+        <p v-for="row in restorePlan.archived" :key="row.id">{{ row.name }} · {{ row.as_of }}</p>
+        <div class="scope">
+          <button type="button" :disabled="busy || !restorePlan.selected.length" @click="confirmSelection">
+            仅勾选可用的 {{ restorePlan.selected.length }} 个场景
+          </button>
+          <button type="button" :disabled="busy" @click="pendingRestoreIds = []">取消替换</button>
+        </div>
+      </section>
       <p v-if="savedScenarios && !visibleScenarios.length" class="meta" role="status">{{ searchText.trim() || filterProduct || filterChannel || filterOrigin ? '当前条件下没有可见场景。' : '暂无可用场景。' }}</p>
       <ul v-if="visibleScenarios.length">
         <li v-for="scenario in visibleScenarios" :key="scenario.id">
@@ -347,6 +383,8 @@ button, select, textarea, input { border: 1px solid var(--line); border-radius: 
 .scenarios { border-top: 1px solid var(--line); margin-top: .65rem; padding-top: .35rem; }
 .scenarios li { border-bottom: 1px solid var(--line); margin-top: .4rem; padding-bottom: .45rem; }
 .archive-toggle { display: flex; align-items: center; margin-top: .4rem; }
+.restore-review { border: 1px solid var(--line); border-radius: .4rem; padding: .65rem; margin: .6rem 0; overflow-wrap: anywhere; }
+.restore-review .scope { margin-top: .55rem; }
 .batch-controls { align-items: center; margin-top: .5rem; }
 textarea { min-width: 0; resize: vertical; }
 button { color: var(--teal); justify-self: start; }
