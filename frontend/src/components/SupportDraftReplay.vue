@@ -35,7 +35,10 @@ const scenarioNotice = ref('')
 const replayPanel = ref(null)
 const selectedScenarioIds = ref([])
 const pendingRestoreIds = ref([])
-const restorePlan = computed(() => planScenarioRestore(pendingRestoreIds.value, savedScenarios.value || []))
+const approvedArchives = ref([])
+const restorePlan = computed(() => planScenarioRestore(
+  pendingRestoreIds.value, savedScenarios.value || [], approvedArchives.value
+))
 const batchResult = ref(null)
 const resultFilter = ref('all')
 const visibleResults = computed(() => (batchResult.value?.results || []).filter(entry => {
@@ -82,6 +85,7 @@ const selectedScenarios = computed(() => {
 watch([questions, buyer, product, channel, () => props.asOf], () => { result.value = null })
 watch(selectedScenarioIds, () => { batchResult.value = null })
 watch(batchResult, () => { resultFilter.value = 'all' })
+watch([pendingRestoreIds, savedScenarios], () => { approvedArchives.value = [] })
 
 function clearFilters() {
   searchText.value = ''
@@ -152,12 +156,19 @@ async function restoreBatchSelection(scenarioIds, allowPartial = false) {
 async function confirmSelection() {
   await props.perform(async () => {
     const plan = restorePlan.value
-    await props.request(`${scenarioPath}/batch/restore`, 'post', {
+    const confirmed = await props.request(`${scenarioPath}/batch/restore`, 'post', {
       draft_sha256: props.draftHash,
       scenario_ids: plan.selected,
       restore_archives: plan.restoreArchives,
     })
-    applySelection(plan.selected, pendingRestoreIds.value.length)
+    const byId = new Map(confirmed.map(row => [row.id, row]))
+    savedScenarios.value = savedScenarios.value.map(row => byId.get(row.id) || row)
+    const skipped = pendingRestoreIds.value.length - confirmed.length
+    applySelection(confirmed.map(row => row.id), pendingRestoreIds.value.length)
+    const restored = Object.keys(plan.restoreArchives).length
+    if (restored) {
+      scenarioNotice.value = `已取消归档 ${restored} 个场景，本次勾选 ${confirmed.length} 个，跳过 ${skipped} 个。`
+    }
   })
 }
 
@@ -288,10 +299,15 @@ async function setScenarioArchived(scenario, archived) {
         <strong>核对历史场景</strong>
         <p>本次共 {{ pendingRestoreIds.length }} 个场景，{{ restorePlan.archived.length }} 个已归档。确认后将替换当前勾选。</p>
         <p v-if="restorePlan.missing.length" class="validation">找不到 {{ restorePlan.missing.length }} 个场景，将跳过。</p>
-        <p v-for="row in restorePlan.archived" :key="row.id">{{ row.name }} · {{ row.as_of }}</p>
+        <p v-if="restorePlan.archived.length" class="meta">勾选要取消归档的场景。未勾选的保持归档。</p>
+        <label v-for="row in restorePlan.archived" :key="row.id" class="archive-toggle">
+          <input v-model="approvedArchives" type="checkbox" :value="row.id" :disabled="busy" />
+          {{ row.name }} · {{ row.as_of }} · {{ products[row.product] }} · {{ channels[row.channel] }}
+        </label>
         <div class="scope">
           <button type="button" :disabled="busy || !restorePlan.selected.length" @click="confirmSelection">
-            仅勾选可用的 {{ restorePlan.selected.length }} 个场景
+            <template v-if="approvedArchives.length">取消归档 {{ approvedArchives.length }} 个并勾选共 {{ restorePlan.selected.length }} 个场景</template>
+            <template v-else>仅勾选可用的 {{ restorePlan.selected.length }} 个场景</template>
           </button>
           <button type="button" :disabled="busy" @click="pendingRestoreIds = []">取消替换</button>
         </div>
