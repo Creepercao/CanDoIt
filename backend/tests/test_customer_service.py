@@ -884,6 +884,38 @@ def test_restore_draft_scenarios_checks_the_entire_selection_before_writing(tmp_
     assert store.draft_scenarios(draft) == [active, {**second, "archived_at": stamps[b]}, first]
 
 
+def test_restore_draft_scenarios_requires_current_draft_and_archive_stamps(api):
+    operator = staff_session(api)
+    root = PREFIX + "/staff/rules/drafts"
+    model = {"base_rule_id": "gift-live", "starts_at": "2026-11-24", "body": "满赠规则草案。"}
+    draft = api.post(root, headers=operator, json=model).json()
+    path = f"{root}/{draft['draft']['id']}/quality/scenarios"
+    digest = draft["draft_sha256"]
+    saved = api.post(path, headers=operator, json={
+        "draft_sha256": digest, "name": "三件赠品", "questions": ["有什么赠品？"],
+    }).json()
+    key = saved["id"]
+    archive = f"{path}/{key}/archive"
+    stamp = api.patch(archive, headers=operator, json={"archived": True}).json()["archived_at"]
+    route = path + "/batch/restore"
+    data = {"draft_sha256": digest, "scenario_ids": [key], "restore_archives": {key: stamp}}
+    assert api.post(route, json=data).status_code == 401
+    for ids in ([], [key, key], [uuid4().hex for _ in range(13)]):
+        assert api.post(route, headers=operator, json={**data, "scenario_ids": ids}).status_code == 422
+    assert api.post(route, headers=operator, json={**data, "draft_sha256": "0" * 64}).status_code == 409
+    other = api.post(root, headers=operator, json=model).json()
+    other_route = f"{root}/{other['draft']['id']}/quality/scenarios/batch/restore"
+    assert api.post(other_route, headers=operator, json={**data, "draft_sha256": other["draft_sha256"]}).status_code == 404
+    api.patch(archive, headers=operator, json={"archived": False})
+    archived = api.patch(archive, headers=operator, json={"archived": True}).json()
+    assert api.post(route, headers=operator, json=data).status_code == 409
+    assert api.get(path, headers=operator).json() == [archived]
+    data["restore_archives"] = {key: archived["archived_at"]}
+    restored = api.post(route, headers=operator, json=data)
+    assert restored.headers["Cache-Control"] == "no-store" and restored.json() == [saved]
+    assert api.post(route, headers=operator, json={**data, "restore_archives": {}}).json() == [saved]
+
+
 def test_batch_replay_preserves_order_and_each_saved_date(api, tmp_path):
     operator = staff_session(api)
     root = PREFIX + "/staff/rules/drafts"

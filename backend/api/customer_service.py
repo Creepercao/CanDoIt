@@ -121,6 +121,10 @@ class ReplayDraftScenarios(ReplayDraftScenario):
         return value
 
 
+class RestoreDraftScenarios(ReplayDraftScenarios, extra="forbid"):
+    restore_archives: dict[UUID, Annotated[str, Field(min_length=1, max_length=64)]] = Field(max_length=12)
+
+
 class ComparisonTurn(BaseModel, extra="forbid"):
     scenario_id: UUID
     turn: Annotated[int, Field(strict=True, ge=1, le=6)]
@@ -509,6 +513,19 @@ def import_published_scenarios(draft_id: UUID, version_id: Annotated[str, ApiPat
         return staff.store.import_published_scenarios(
             draft_id.hex, request.draft_sha256, version_id, [item.hex for item in request.scenario_ids], request.date_mode,
             request.scenario_overrides(), {key.hex: stamp for key, stamp in request.restore_archives.items()},
+        )
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+@router.post("/staff/rules/drafts/{draft_id}/quality/scenarios/batch/restore")
+def restore_draft_scenario_selection(draft_id: UUID, request: RestoreDraftScenarios, staff: Staff):
+    try:
+        return staff.store.restore_draft_scenarios(
+            draft_id.hex, request.draft_sha256, [key.hex for key in request.scenario_ids],
+            {key.hex: stamp for key, stamp in request.restore_archives.items()},
         )
     except LookupError as exc:
         raise HTTPException(404, str(exc)) from exc
