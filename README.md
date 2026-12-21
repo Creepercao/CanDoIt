@@ -75,11 +75,11 @@ python -m backend.tools.support_ab --offline-only --output support-offline-local
 
 `--offline-only` 只跑规则组，即使环境中配置了分类模型也不会调用。输出使用新文件路径，已有报告不会覆盖。
 
-一个基于 **LangGraph 主干图**编排的多智能体协作 Web 应用。监督者 LLM 将用户请求拆解为分步执行计划，按波次并行分派给专业 Worker 智能体（研究员、分析师、图表师、画师、视频师、程序员、PPT 流水线），并实时流式展示智能体工作进度。
+一个基于 **LangGraph 主干图**编排的多智能体协作 Web 应用。监督者 LLM 将用户请求拆解为任务依赖图，调度器将就绪任务分派给研究、分析、制图、图像、视频、代码和 PPT 等 Worker，并实时展示任务进度。
 
 ## 功能特性
 
-- **🧠 智能计划分解** — 监督者 LLM 分析请求，生成分步执行计划（Plan Mode），按依赖关系分组为波次并行执行
+- **🧠 智能计划分解** — 监督者生成执行计划，调度器校验任务依赖并并行执行就绪任务
 - **🔍 联网搜索** — 研究智能体多轮搜索 + 网页抓取，获取实时数据；支持 Bing 和 Tavily API
 - **📊 数据图表** — 分析师从文本中提取结构化数据，图表师渲染 matplotlib 可视化图表（支持中文）
 - **🎨 文生图 / 🎬 文生视频** — 调用 AI 模型生成图像和视频
@@ -120,7 +120,7 @@ CanDoIt 采用“控制平面 + 执行平面 + 产物平面”的分层设计：
 ┌───────────────────────────────▼──────────────────────────────────────────┐
 │ Agent Control Plane                                                     │
 │ Supervisor → Plan JSON → 依赖补全 → Wave 调度 → Synthesizer             │
-│                   asyncio.gather（同波次并行）                           │
+│                   DAG 就绪队列与并发控制                                │
 ├──────────────────────────────────────────────────────────────────────────┤
 │ Safety Plane（backend/safety）                                           │
 │ 计划审查 → 动作门禁/人工审批 → 输出审查与脱敏 → 目标完成确认 → 审计链     │
@@ -146,7 +146,7 @@ CanDoIt 采用“控制平面 + 执行平面 + 产物平面”的分层设计：
 - **状态可恢复**：每个节点边界都由 checkpointer 持久化（默认 SQLite，`outputs/checkpoints/graph.sqlite`），进程重启后用同一 `thread_id` 即可继续。
 - **长任务不绑连接**：`POST /api/runs` 立即返回 `run_id` 并派发执行，`GET /api/runs/{run_id}/events?last_id=` 断线续传；`MQ_BACKEND=celery` 时由 RabbitMQ + Celery worker 执行，默认 `inline` 无需任何 broker。
 - **声明式注册**：内置 Agent 由 `agents.yaml` 描述，Skill 和 MCP Tool 最终都注册到统一的 `SkillRegistry`。
-- **依赖驱动并行**：调度器根据 `depends_on` 计算可运行任务，同一 wave 用 `asyncio.gather` 并发执行。
+- **依赖驱动并行**。调度器用 `asyncio.FIRST_COMPLETED` 等待任务完成。上游结果通过审查后，满足依赖的下游即可启动。
 - **共享状态归并**：普通结果采用列表追加语义，`skill_outputs` 采用按 Skill 名称合并语义，动态任务通过 `_add_tasks` 注入。
 - **产物与服务解耦**：生成文件统一落到 `outputs/`，既供 `/outputs/` 静态访问，也作为 Docker 持久化卷。
 - **安全层旁路可关**：`backend/safety/` 在四个检查点介入执行，`SAFETY_MODE=off` 时完全不介入也不记录。
@@ -158,14 +158,13 @@ CanDoIt 采用“控制平面 + 执行平面 + 产物平面”的分层设计：
 2. Supervisor 使用低温度模型输出结构化 Plan JSON：`step / agent / prompt / depends_on / reason`。
 3. `validate_and_complete_plan()` 校验计划，并补齐必要的研究、PPT 等上下游任务。
 4. **执行前审查**：丢弃引用未注册代理的步骤，按策略检查破坏性/凭据外传/注入意图；命中高风险时暂停等待人工审批。
-5. `gate` 节点根据显式依赖和 Agent 的静态依赖计算本轮 wave。
-6. 每个任务执行前再过一道动作门禁；同一 wave 内并行执行，每个任务有超时、异常隔离和可选降级策略。
+5. `execute` 维护就绪队列，对每个任务做动作审查。遇到人工审批时，等在途任务结束并保存检查点，再由 `gate` 暂停和恢复。
+6. 任务执行失败后先按策略重试。重试耗尽时阻塞依赖该产物的任务，独立分支继续执行。
 7. Worker 结果先做输出审查与凭据脱敏，再合并回共享 state；PPT planner 等 Worker 还可以动态注入后续任务。
 8. **目标完成确认**：核对每个步骤产出与用户明确要求的交付物是否真实存在；未完成时按预算追加补救步骤。
-9. 任务失败时先自我纠错：瞬时故障退避重试，产出不可用则把失败原因回灌给同一个 agent 重跑。
-10. 所有任务结束后，Synthesizer 读取完整 state，生成面向用户的最终答案（未完成事项会被强制如实说明）。
-11. 运行结束后抽取跨会话记忆（偏好/事实直接生效，结论待确认），并把本次运行的 token、耗时与失败情况写入运行记录。
-10. 流式模式下，生命周期事件、审查结论和最终文本通过 SSE 持续推送到前端。
+9. 所有任务结束后，Synthesizer 读取完整 state，生成面向用户的最终答案（未完成事项会被强制如实说明）。
+10. 运行结束后抽取跨会话记忆（偏好/事实直接生效，结论待确认），并把本次运行的 token、耗时与失败情况写入运行记录。
+11. 流式模式下，生命周期事件、审查结论和最终文本通过 SSE 持续推送到前端。
 
 ### 1.3 PPT 专用流水线
 
@@ -295,11 +294,11 @@ PPT HTML 遵循 16:9、单文件、无外部脚本依赖、逐层缓入、键盘
 
 4. **结构化输出与容错**
 
-   Supervisor、PPT planner 和 MCP 参数构造都要求 JSON 输出；解析失败时进入明确的 fallback。Worker 异常被隔离为结构化错误，不会直接让整个 wave 崩溃。
+   Supervisor、PPT planner 和 MCP 参数构造都要求 JSON 输出。解析失败时使用回退逻辑，Worker 异常会转成结构化错误。
 
 ### 3.4 并发、缓存与上下文控制
 
-- 同一 wave 用 `asyncio.gather` 并发；PPT 单页生成额外使用 Semaphore，避免模型限流。
+- 单次运行默认最多同时调度 8 个 DAG 任务，同一主模型最多 4 个。收到 429 或超时后，该模型的并发额度减半，最低为 1。首次尝试成功时逐个恢复名额。PPT 单页生成另有信号量限制。
 - 每个 Agent 类型可配置独立超时，外层编排器再提供硬超时保护。
 - 研究请求先查精确缓存，再做 embedding 相似度匹配，最后访问网络。相似度采用两段式判定：近重复直接复用，模糊区间必须由模型确认信息需求一致，确认不了按未命中处理（fail-closed）。
 - 研究综合结果写入 ChromaDB，可跨会话召回。条目以问题的稳定哈希为 id、写入用 `upsert`，同一个问题重跑会覆盖旧结论而不是堆出重复行。
@@ -361,10 +360,11 @@ Agent 安全层是编排循环的旁路守卫，不改变 Wave 调度语义：
 
 ### 3.7 Agent 能力增强
 
-除安全层外，编排内核还提供六项能力（均可在环境变量中开关）：
+编排内核还提供以下能力。
 
 | 能力 | 行为 | 关键开关 |
 |------|------|----------|
+| 本地 A2A V1.0 | 同一进程内按名称发现、请求、回复和委派，复用现有 Worker | `AGENT_LOCAL_A2A` |
 | 自我纠错重试 | 产出不可用时重跑任务；瞬时失败（429/5xx/超时/连接）指数退避后原样重试，语义失败（空产出/报错）把原因追加到任务提示词让 agent 自己修 | `AGENT_TASK_MAX_ATTEMPTS`、`AGENT_MAX_RETRIES` |
 | 增量重规划 | 目标确认发现缺口时，让 supervisor 基于「已执行步骤 + 失败原因 + 已产出物 + 缺口」重新规划**剩余**步骤，模型不可用时回退到按缺口补齐 | `AGENT_LLM_REPLAN`、`AGENT_MAX_REPLANS` |
 | 多跳研究 | 检索 → 缺口分析 → 再检索；已搜查询不重复，空轮改为换问法；来源编号并要求 `[n]` 引用 | `AGENT_RESEARCH_MAX_HOPS` |
@@ -372,13 +372,23 @@ Agent 安全层是编排循环的旁路守卫，不改变 Wave 调度语义：
 | 跨会话记忆 | 计划阶段按请求召回并注入提示词；运行后抽取记忆，偏好/事实自动生效，结论需人工确认 | `AGENT_MEMORY`、`AGENT_MEMORY_TOP_K` |
 | 运行可观测 | 采集 token / 耗时 / 重试 / 失败，按 agent 归属，落盘 `outputs/runs/` | `AGENT_MODEL_PRICING`（成本估算，可选） |
 
+#### V1.5 任务编排
+
+模型输出的数字依赖是本次计划里的步骤编号，从 1 开始。调度器先把编号转换为任务 ID，再自动插入前置任务。字符串依赖直接引用任务 ID。指定同类型的具体上游时只用该分支，否则按 `agents.yaml` 汇合该类型的任务。初始计划、动态追加、补救计划均检查重复 ID、未知引用、自依赖和环路。
+
+例如 `r1 → a1 → c1` 和 `r2 → a2 → c2` 分别代表两组调研、分析与制图任务。只要明确声明对应的 `depends_on`，两组即可交错执行。每个 Worker 只读取上游分支的产物，最终汇总保留完整结果。新增任务时重新发送 `plan` 快照，前端按 ID 显示状态。
+
+图状态中的 `_task_status` 记录等待、运行、成功、无数据、失败、阻塞、拒绝和取消，`_task_outputs` 按任务 ID 保存审查后的产物。空结果只允许有相应补救能力的内置 Worker 继续。人工审批恢复复用检查点，运行中的本地任务无法跨进程迁移。
+
+可通过 `_budget` 查看峰值并发、各模型峰值、累计排队秒数和限流或超时次数。并发限制只覆盖单次运行里的 DAG 任务，嵌套 A2A 请求消耗运行步数，Worker 内部的模型调用和其他运行独立计数。执行链中的 `a2a` 记录关联父任务、尝试、子任务、消息和回复 ID。离线验证可运行 `python -m pytest backend/tests/test_task_dag.py backend/tests/test_local_a2a.py -q`。
+
 #### 本地 A2A V1.0
 
-默认开启。每个任务使用独立的内存队列，可以请求已完成上游工作的 Agent。通信本身无需额外服务，模型和搜索仍使用项目原有配置。此版本使用项目内部消息格式，未提供官方 A2A 网络端点。
+默认开启。每个 DAG 任务使用独立的内存队列，可以请求已完成上游工作的 Agent。通信本身无需额外服务，模型和搜索仍使用项目原有配置。此版本使用项目内部消息格式，未提供官方 A2A 网络端点。
 
 - V1.0 规则模式下，Research 已执行但没有可用文本或结构化数据时，Analyst 可以再请求一次调研。补查跳过旧缓存。
 - 规则模式下，Chart 有调研文本、缺少图表数据，且分析结果为空或全部报错时，它可以委派 Analyst 提取数据。已有可用数据时直接绘图。
-- 直接请求会执行目标 Worker，不会展开它的依赖图。接收方读取调用方当前波次的输入副本和本次请求。只有调用方明确返回的字段才会合并进图状态。队列和等待中的回复不会写入检查点。
+- 直接请求会执行目标 Worker，不会展开它的依赖图。接收方读取调用方所属分支的输入副本和本次请求。只有调用方明确返回的字段才会合并进图状态。队列和等待中的回复不会写入检查点。
 
 在异步 Worker 中可以通过以下方式请求协助。
 
@@ -632,7 +642,8 @@ CanDoIt/
 │   │   ├── graph_flow.py     # LangGraph 主干图（节点、条件边、审批中断）
 │   │   ├── runner.py         # 图驱动（事件发布、审批恢复）
 │   │   ├── checkpoint.py     # checkpointer 工厂（sqlite/memory/none）
-│   │   ├── orchestrator.py   # 共享辅助（规划、波次调度、结果合并、重试）
+│   │   ├── orchestrator.py   # 计划补全、上游产物选择与结果合并
+│   │   ├── dag.py            # 稳定任务 ID、依赖校验、就绪队列
 │   │   ├── builtin_workers.py# 内置 Worker 函数
 │   │   ├── graph.py          # 兼容性包装器
 │   │   ├── agent_loader.py   # 从 agents.yaml 加载代理
@@ -803,7 +814,7 @@ SKILL = Skill(
 
 | 层级 | 技术 |
 |------|------|
-| 智能体编排 | LangGraph 主干图（波次内 asyncio 并行）、LangChain |
+| 智能体编排 | LangGraph 主干图、事件驱动的 DAG 调度、LangChain |
 | 后端 | FastAPI, Pydantic |
 | 前端 | Vue 3, Pinia, TailwindCSS, Vite |
 | 图表 | matplotlib（思源黑体中文支持） |
@@ -835,10 +846,11 @@ SKILL = Skill(
 | `SAFETY_APPROVAL_TIMEOUT_SECONDS` | 人工审批超时（超时按拒绝） | `180` |
 | `SAFETY_REDACT_OUTPUTS` | Worker 输出中的凭据入库前脱敏 | `true` |
 | `SAFETY_MAX_LLM_REVIEWS` | 单次运行允许的审查类 LLM 调用次数上限 | `6` |
-| `AGENT_MAX_STEPS` / `AGENT_MAX_WAVES` / `AGENT_MAX_REPLANS` | 单次运行的步骤/波次/补救轮次上限 | `32` / `12` / `1` |
+| `AGENT_MAX_STEPS` / `AGENT_MAX_WAVES` / `AGENT_MAX_REPLANS` | 单次运行的步骤数、依赖深度（含补救批次）、补救轮次上限 | `32` / `12` / `1` |
+| `AGENT_MAX_CONCURRENCY` / `AGENT_MAX_MODEL_CONCURRENCY` | 单次运行的 DAG 任务并发上限、按主模型 ID 的并发上限 | `8` / `4` |
 | `AGENT_MAX_WALL_SECONDS` | 单次运行墙钟上限（秒） | `1800` |
-| `AGENT_LOCAL_A2A` | 启用进程内 Agent 通信，设为 `0` 关闭 | `1` |
 | `AGENT_TASK_TIMEOUT_SECONDS` | 单个任务硬超时（秒，可按代理覆盖） | `600` |
+| `AGENT_LOCAL_A2A` | 启用进程内 Agent 通信，设为 `0` 关闭 | `1` |
 | `AGENT_TASK_MAX_ATTEMPTS` | 单个任务的尝试次数（含首次） | `3` |
 | `AGENT_MAX_RETRIES` | 单次运行允许的总重试次数 | `12` |
 | `AGENT_RETRY_BASE_SECONDS` / `AGENT_RETRY_MAX_SECONDS` | 瞬时失败退避的基数与上限 | `2` / `20` |

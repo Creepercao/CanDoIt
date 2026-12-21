@@ -1245,6 +1245,7 @@ async def ppt_planner_worker(state: dict) -> dict:
     slide_tasks = [
         {
             "agent": "ppt_slide",
+            "depends_on": [task["id"]] if task.get("id") else [],
             "prompt": f"生成第 {slide['index']} 页: {slide.get('title', '')}",
             "slide_index": slide["index"],
             "slide_spec": slide,

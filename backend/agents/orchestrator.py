@@ -1,12 +1,4 @@
-"""Agent Loop Orchestrator — Claude Code-style sequential wave execution.
-
-Replaces LangGraph's StateGraph / Send / conditional edges with an explicit
-async loop.  Workers are grouped into "waves": all agents whose dependencies
-are satisfied run in parallel via ``asyncio.gather``.  After each wave,
-results are merged into the state, and the next wave is computed.
-
-This is deterministic, debuggable, and does not rely on LangGraph's graph
-topology for correctness.
+"""Planning, task inputs and result merging for the LangGraph scheduler.
 
 Safety layer (``backend.safety``) wraps the loop at four checkpoints:
 
@@ -35,7 +27,7 @@ from langchain_core.messages import HumanMessage
 from backend.models.provider import create_chat_model
 from backend.cache import cache
 from backend.skills.registry import skill_registry
-from backend.agents import recovery
+from backend.agents import dag, recovery
 from backend.agents.builtin_workers import synthesizer_node
 from backend.prompts import SUPERVISOR_PROMPT_TEMPLATE
 from backend.observability import RunChain, current_trace
@@ -126,16 +118,16 @@ def merge_worker_results(state: dict, outputs: list[dict]) -> dict:
                 if not isinstance(value, list):
                     continue
                 existing = state.get("tasks", [])
-                state["tasks"] = _normalize_tasks(existing + value)
+                state["tasks"] = extend_plan(existing, value)
                 continue
-            if key in _LIST_RESULT_KEYS:
+            if key in _LIST_RESULT_KEYS or (key.endswith("_results") and isinstance(value, list)):
                 existing = state.get(key, [])
                 if isinstance(existing, list) and isinstance(value, list):
                     state[key] = existing + value
                 elif isinstance(value, list):
                     state[key] = list(value)
             elif key == "skill_outputs":
-                existing = state.get(key, {}) or {}
+                existing = dict(state.get(key) or {})
                 if isinstance(value, dict):
                     for sk_name, sk_items in value.items():
                         if sk_name in existing:
@@ -148,51 +140,37 @@ def merge_worker_results(state: dict, outputs: list[dict]) -> dict:
     return state
 
 
-def _normalize_tasks(tasks: list[dict]) -> list[dict]:
-    """Assign stable ids and remove exact duplicate dynamic tasks."""
-    result: list[dict] = []
-    seen: set[str] = set()
-    counters: dict[str, int] = {}
-    for task in tasks:
-        if not isinstance(task, dict):
-            continue
-        agent = task.get("agent", "")
-        if not agent:
-            continue
-        counters[agent] = counters.get(agent, 0) + 1
-        if not task.get("id"):
-            suffix = task.get("slide_index") or counters[agent]
-            task = {**task, "id": f"{agent}:{suffix}"}
-        dedupe_key = f"{task.get('id')}|{agent}|{task.get('prompt', '')}"
-        if dedupe_key in seen:
-            continue
-        seen.add(dedupe_key)
-        result.append(task)
-    return result
+def extend_plan(existing: list[dict], additions: list[dict]) -> list[dict]:
+    """Validate a new batch atomically. Never change edges of dispatched tasks."""
+    batch = dag.normalize(additions, existing)
+    workers = _get_worker_registry()
+    for task in batch:
+        if task["agent"] not in workers:
+            raise dag.PlanError(f"{task['id']} 引用了不可用的 Agent {task['agent']}")
+    return dag.resolve(batch, _agent_deps, existing)
 
 
 def _task_deps(task: dict, tasks: list[dict]) -> set[str]:
-    """Return task ids that must complete before *task* can run."""
-    deps: set[str] = set()
-    explicit = task.get("depends_on") or []
-    for dep in explicit:
-        if isinstance(dep, int):
-            idx = dep - 1
-            if 0 <= idx < len(tasks):
-                deps.add(tasks[idx].get("id", ""))
-        elif isinstance(dep, str):
-            deps.add(dep)
-
-    agent_deps = _agent_deps(task.get("agent", ""))
-    for dep_agent in agent_deps:
-        dep_tasks = [t for t in tasks if t.get("agent") == dep_agent]
-        deps.update(t.get("id", "") for t in dep_tasks)
-    return {d for d in deps if d}
+    """Resolved dependencies for the advisory policy observer."""
+    return set(task.get("depends_on", []))
 
 
 def _state_for_task(state: dict, task: dict) -> dict:
-    """Worker-compatible state copy containing only the current task."""
+    """Expose the task's transitive inputs. Preserve flat channels for old checkpoints."""
+    from copy import deepcopy
+
     task_state = dict(state)
+    outputs = task_state.pop("_task_outputs", {})
+    if outputs:
+        for key in list(task_state):
+            if key.endswith("_results"):
+                task_state[key] = []
+        task_state["skill_outputs"] = {}
+        task_state.pop("_accumulated", None)
+        task_state.pop("_collected_html", None)
+        inputs = dag.ancestors(task, state["tasks"])
+        merge_worker_results(task_state, [deepcopy(outputs[i]) for i in inputs if i in outputs])
+        task_state["_input_task_ids"] = inputs
     task_state["tasks"] = [task]
     task_state["_current_task"] = task
     return task_state
@@ -274,30 +252,33 @@ async def supervisor_node(state: dict) -> dict:
             data = json.loads(json_match.group())
             plan = data.get("plan", [])
             if plan:
+                if not isinstance(plan, list) or not all(isinstance(s, dict) for s in plan):
+                    return {"tasks": [], "final_response": "执行计划无效，plan 必须是步骤列表。"}
                 for step in plan:
                     tasks.append({
-                        "agent": step.get("agent", ""),
-                        "prompt": step.get("prompt", ""),
-                    })
-                    plan_steps.append({
-                        "step": step.get("step", len(plan_steps) + 1),
+                        "step": step.get("step", len(tasks) + 1),
+                        "id": step.get("id"),
                         "agent": step.get("agent", ""),
                         "prompt": step.get("prompt", ""),
                         "depends_on": step.get("depends_on", []),
                         "reason": step.get("reason", ""),
                     })
+                    plan_steps.append(dict(tasks[-1]))
                 logger.info(
                     f"Plan Mode: parsed {len(plan_steps)} steps → "
                     f"agents: {[s['agent'] for s in plan_steps]}"
                 )
             else:
                 tasks = data.get("tasks", [])
+                if not isinstance(tasks, list) or not all(isinstance(t, dict) for t in tasks):
+                    return {"tasks": [], "final_response": "执行计划无效，tasks 必须是任务列表。"}
+                tasks = [{k: v for k, v in t.items() if not k.startswith("_")} for t in tasks]
                 for i, t in enumerate(tasks):
                     plan_steps.append({
                         "step": i + 1,
                         "agent": t.get("agent", ""),
                         "prompt": t.get("prompt", ""),
-                        "depends_on": [],
+                        "depends_on": t.get("depends_on", []),
                         "reason": "",
                     })
             direct = data.get("direct_response", "")
@@ -341,6 +322,7 @@ def validate_and_complete_plan(tasks: list[dict], user_request: str) -> list[dic
         for task in tasks:
             if task.get("agent") == "ppt-animation":
                 converted.append({
+                    **task,
                     "agent": "ppt_planner",
                     "prompt": task.get("prompt") or f"Plan a slide deck for: {user_request}",
                 })
@@ -358,7 +340,9 @@ def validate_and_complete_plan(tasks: list[dict], user_request: str) -> list[dic
         agent_types.add("ppt_planner")
 
     # ── 1. Auto-inject missing upstream dependencies ──
-    for agent_type in list(agent_types):
+    pending = list(dict.fromkeys(t["agent"] for t in tasks))
+    while pending:
+        agent_type = pending.pop(0)
         skill = skill_registry.get(agent_type)
         if not skill or not skill.depends_on:
             continue
@@ -373,6 +357,7 @@ def validate_and_complete_plan(tasks: list[dict], user_request: str) -> list[dic
                     "prompt": f"Search and gather factual data for: {dep_prompt or agent_type}",
                 })
                 agent_types.add(dep)
+                pending.append(dep)
                 logger.info(
                     f"Auto-injected '{dep}' task (required by '{agent_type}' — "
                     f"supervisor omitted it)"

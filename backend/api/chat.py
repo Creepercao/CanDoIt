@@ -408,6 +408,12 @@ async def _stream_chat_inner(req: ChatRequest, state: dict,
             elif ev_type == "plan":
                 yield _sse("plan", data)
 
+            elif ev_type == "plan_error":
+                yield _sse("phase", {"phase": "plan_error", "message": data["reason"]})
+
+            elif ev_type == "agent_retry":
+                yield _sse("agent_retry", data)
+
             elif ev_type == "agent_start":
                 yield _sse("agent_start", data)
 
@@ -456,6 +462,12 @@ async def _stream_chat_inner(req: ChatRequest, state: dict,
     except Exception as e:
         logger.error(f"Agent loop streaming error: {e}")
         yield _sse("error", {"error": str(e)})
+        yield _sse("done", {})
+        return
+
+    if state.get("final_response"):
+        yield _sse("final", {"response": state["final_response"], "run_id": run_id,
+                              "safety": safety_info, "safety_blocks": safety_blocks})
         yield _sse("done", {})
         return
 

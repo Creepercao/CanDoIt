@@ -29,7 +29,7 @@ function toggle() {
   if (!props.isStreaming) userCollapsed.value = !expanded.value
 }
 
-const planStep = computed(() => props.steps.find(s => s.type === 'plan'))
+const planStep = computed(() => props.steps.findLast(s => s.type === 'plan'))
 const phaseSteps = computed(() => props.steps.filter(s => s.type === 'phase'))
 const agentSteps = computed(() => props.steps.filter(s => s.type === 'agent_start' || s.type === 'agent_done'))
 const activeAgents = computed(() => agentSteps.value.filter(s => s.type === 'agent_start' && !s.done))
@@ -55,22 +55,21 @@ const verification = computed(() => {
   const list = props.steps.filter(s => s.type === 'verification')
   return list.length ? list[list.length - 1].verdict : null
 })
-const blockedAgents = computed(() => agentSteps.value.filter(s => s.blocked))
+const blockedAgents = computed(() => agentSteps.value.filter(s => ['blocked', 'rejected'].includes(s.status)))
 const notableReviews = computed(() =>
   reviewSteps.value.filter(s => s.decision !== 'allow' || s.risk !== 'low')
 )
 
-// 🆕 Plan Mode — compute step status from agent execution
-const planStepStatus = (stepAgent) => {
-  const done = doneAgents.value.some(a =>
-    (a.agentType || a.agent) === stepAgent || a.agent === stepAgent
-  )
-  const active = activeAgents.value.some(a =>
-    (a.agentType || a.agent) === stepAgent || a.agent === stepAgent
-  )
-  if (done) return 'done'
-  if (active) return 'running'
-  return 'pending'
+const taskLabel = {
+  done: '✓', running: '⚡', failed: '失败', rejected: '已拒绝',
+  blocked: '已阻塞', cancelled: '已取消', empty: '无数据',
+}
+const failedStatus = status => ['failed', 'rejected', 'blocked', 'cancelled', 'empty'].includes(status)
+const planStepStatus = step => {
+  const matches = a => step.id ? a.agent === step.id : (a.agentType || a.agent) === step.agent
+  const finished = doneAgents.value.find(matches)
+  if (finished) return finished.status || 'done'
+  return activeAgents.value.some(matches) ? 'running' : 'pending'
 }
 
 const progress = computed(() => {
@@ -97,13 +96,14 @@ const headerSummary = computed(() => {
 })
 
 function statusClass(step) {
-  if (step.blocked) return 'border-red-500/40 bg-red-500/10'
+  if (failedStatus(step.status)) return 'border-red-500/40 bg-red-500/10'
   if (step.done || step.type === 'agent_done') return 'border-green-500/30 bg-green-500/10'
   return 'border-blue-500/30 bg-blue-500/10'
 }
 
 // 🆕 Plan step status styles
 function planStepStatusClass(status) {
+  if (failedStatus(status)) return 'border-red-500/40 bg-red-500/10 text-red-300'
   if (status === 'done') return 'border-green-500/50 bg-green-500/10 text-green-300'
   if (status === 'running') return 'border-blue-400/50 bg-blue-500/15 text-blue-300 ring-1 ring-blue-400/30'
   return 'border-gray-600/30 bg-surface-900 text-gray-400'
@@ -424,9 +424,9 @@ async function reject(item) {
           <div v-if="planStep.steps && planStep.steps.length > 0" class="space-y-1.5">
             <div
               v-for="(step, idx) in planStep.steps"
-              :key="idx"
+              :key="step.id || idx"
               class="rounded-lg border p-2 transition-all duration-300"
-              :class="planStepStatusClass(planStepStatus(step.agent))"
+              :class="planStepStatusClass(planStepStatus(step))"
             >
               <div class="flex items-start gap-2">
                 <!-- Step number + status dot -->
@@ -434,15 +434,16 @@ async function reject(item) {
                   <span
                     class="w-2 h-2 rounded-full flex-shrink-0"
                     :class="{
-                      'bg-green-400': planStepStatus(step.agent) === 'done',
-                      'bg-blue-400 animate-pulse': planStepStatus(step.agent) === 'running',
-                      'bg-gray-500': planStepStatus(step.agent) === 'pending',
+                      'bg-red-400': failedStatus(planStepStatus(step)),
+                      'bg-green-400': planStepStatus(step) === 'done',
+                      'bg-blue-400 animate-pulse': planStepStatus(step) === 'running',
+                      'bg-gray-500': planStepStatus(step) === 'pending',
                     }"
                   ></span>
                   <span class="text-xs tabular-nums" :class="{
-                    'text-green-400': planStepStatus(step.agent) === 'done',
-                    'text-blue-300': planStepStatus(step.agent) === 'running',
-                    'text-gray-500': planStepStatus(step.agent) === 'pending',
+                    'text-green-400': planStepStatus(step) === 'done',
+                    'text-blue-300': planStepStatus(step) === 'running',
+                    'text-gray-500': planStepStatus(step) === 'pending',
                   }">{{ step.step || idx + 1 }}</span>
                 </div>
 
@@ -466,11 +467,11 @@ async function reject(item) {
 
                 <!-- Status tag -->
                 <span class="text-[10px] flex-shrink-0 px-1.5 py-0.5 rounded" :class="{
-                  'bg-green-500/20 text-green-300': planStepStatus(step.agent) === 'done',
-                  'bg-blue-500/20 text-blue-300': planStepStatus(step.agent) === 'running',
-                  'bg-gray-600/30 text-gray-500': planStepStatus(step.agent) === 'pending',
+                  'bg-green-500/20 text-green-300': planStepStatus(step) === 'done',
+                  'bg-blue-500/20 text-blue-300': planStepStatus(step) === 'running',
+                  'bg-gray-600/30 text-gray-500': planStepStatus(step) === 'pending',
                 }">
-                  {{ planStepStatus(step.agent) === 'done' ? '✓' : planStepStatus(step.agent) === 'running' ? '⚡' : '○' }}
+                  {{ taskLabel[planStepStatus(step)] || '○' }}
                 </span>
               </div>
             </div>
@@ -500,13 +501,13 @@ async function reject(item) {
             <div class="flex items-center gap-2">
               <span
                 class="w-2 h-2 rounded-full"
-                :class="step.blocked
+                :class="failedStatus(step.status)
                   ? 'bg-red-400'
                   : (step.done || step.type === 'agent_done' ? 'bg-green-400' : 'bg-blue-400 animate-pulse')"
               ></span>
               <span class="text-xs font-medium text-gray-200 truncate">{{ step.label }}</span>
-              <span v-if="step.blocked" class="text-[10px] px-1.5 py-0.5 rounded bg-red-500/20 text-red-300">
-                已拦截
+              <span v-if="failedStatus(step.status)" class="text-[10px] px-1.5 py-0.5 rounded bg-red-500/20 text-red-300">
+                {{ taskLabel[step.status] }}
               </span>
               <span class="ml-auto text-[10px] text-gray-500">{{ step.doneAt || step.timestamp }}</span>
             </div>
@@ -514,9 +515,9 @@ async function reject(item) {
               {{ step.task }}
             </div>
             <div v-if="step.attempts > 1" class="mt-1 flex items-center gap-1 text-[10px] text-amber-300">
-              🔁 第 {{ step.attempts }} 次尝试才成功
+              🔁 共尝试 {{ step.attempts }} 次
             </div>
-            <div v-if="step.summary" class="mt-1 text-xs" :class="step.blocked ? 'text-red-300' : 'text-green-300'">
+            <div v-if="step.summary" class="mt-1 text-xs" :class="failedStatus(step.status) ? 'text-red-300' : 'text-green-300'">
               {{ step.summary }}
             </div>
             <div v-if="step.review" class="mt-1 text-[10px] text-amber-300">

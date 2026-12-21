@@ -42,6 +42,13 @@ class RunBudget:
     max_wall_seconds: float = 1800.0
     max_llm_reviews: int = 6
     max_retries: int = 12
+    max_concurrency: int = 8
+    max_model_concurrency: int = 4
+    model_limits: dict[str, int] = field(default_factory=dict)
+    peak_concurrency: int = 0
+    peak_by_model: dict[str, int] = field(default_factory=dict)
+    throttles: int = 0
+    queue_seconds: float = 0.0
 
     steps: int = 0
     waves: int = 0
@@ -61,6 +68,8 @@ class RunBudget:
             "max_wall_seconds": _env_float("AGENT_MAX_WALL_SECONDS", 1800.0),
             "max_llm_reviews": _env_int("SAFETY_MAX_LLM_REVIEWS", 6),
             "max_retries": _env_int("AGENT_MAX_RETRIES", 12),
+            "max_concurrency": max(1, _env_int("AGENT_MAX_CONCURRENCY", 8)),
+            "max_model_concurrency": max(1, _env_int("AGENT_MAX_MODEL_CONCURRENCY", 4)),
         }
         params.update({k: v for k, v in overrides.items() if v is not None})
         return cls(**params)
@@ -84,6 +93,17 @@ class RunBudget:
 
     def consume_steps(self, count: int = 1) -> None:
         self.steps += count
+
+    def model_limit(self, model: str) -> int:
+        return self.model_limits.get(model, self.max_model_concurrency)
+
+    def throttle(self, model: str) -> None:
+        self.throttles += 1
+        self.model_limits[model] = max(1, self.model_limit(model) // 2)
+
+    def recover_capacity(self, model: str) -> None:
+        if model in self.model_limits:
+            self.model_limits[model] = min(self.max_model_concurrency, self.model_limit(model) + 1)
 
     def allow_wave(self) -> bool:
         if self.expired:
@@ -134,6 +154,13 @@ class RunBudget:
     def snapshot(self) -> dict:
         return {
             "steps": self.steps,
+            "max_concurrency": self.max_concurrency,
+            "max_model_concurrency": self.max_model_concurrency,
+            "model_limits": dict(self.model_limits),
+            "peak_concurrency": self.peak_concurrency,
+            "peak_by_model": dict(self.peak_by_model),
+            "throttles": self.throttles,
+            "queue_seconds": round(self.queue_seconds, 4),
             "max_steps": self.max_steps,
             "waves": self.waves,
             "max_waves": self.max_waves,

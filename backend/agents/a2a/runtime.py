@@ -45,6 +45,9 @@ def wave_bus(state: dict, workers: dict, reviewer, *, inputs=None) -> LocalBus:
     tasks = state.get("tasks") or []
     blocked.update(t["agent"] for t in tasks if decisions.get(t.get("id")) is False)
     done = set(state.get("_completed") or [])
+    done.update(tid for tid, status in state.get("_task_status", {}).items() if status == "empty")
+    if inputs is not None and "_input_task_ids" in inputs:
+        done.intersection_update(inputs["_input_task_ids"])
     completed = frozenset(t["agent"] for t in tasks if t.get("id") in done and t["agent"] not in blocked)
 
     async def handle(message: Message) -> dict:

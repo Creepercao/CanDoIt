@@ -7,10 +7,8 @@ Shape of the graph::
                                             verify → remediate → gate
                                             verify → remediate → END
 
-Wave *scheduling* is still the original "rescan every round" loop, but it now
-lives inside ``gate_node`` (which decides) and ``execute_node`` (which runs one
-wave).  Concurrency inside a wave stays ``asyncio.gather`` — that is the
-"hybrid" part: graph-level control flow, hand-written fan-out inside it.
+The executor dispatches a DAG in completion order. Human decisions always
+pass through the checkpointed gate, never through a running worker.
 
 Why approval is its own node
 ----------------------------
@@ -38,14 +36,17 @@ import logging
 import os
 import time
 import uuid
+from collections import Counter
+from contextlib import nullcontext
 from typing import Any, Callable, TypedDict
 
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import interrupt
 
-from backend.agents import orchestrator as orch
+from backend.agents import dag, orchestrator as orch
 from backend.agents.a2a.runtime import wave_bus
 from backend.agents.a2a import current_context
+from backend.agents.builtin_workers import analyst_worker, chart_worker
 from backend.mq import get_event_bus
 from backend.safety.budget import RunBudget
 from backend.safety.reviewer import SafetyReviewer
@@ -93,6 +94,11 @@ class AgentState(TypedDict, total=False):
 
     # ── graph-internal bookkeeping ──
     _completed: list
+    _task_status: dict
+    _task_outputs: dict
+    _pending_approval: dict
+    _task_depths: dict
+    _depth_base: int
     _decisions: dict
     _budget: dict
     _gate_stage: str
@@ -129,6 +135,9 @@ def _reviewer_for(state: dict) -> SafetyReviewer:
             except (TypeError, ValueError):
                 pass
 
+    for key in ("model_limits", "peak_by_model", "peak_concurrency", "throttles", "queue_seconds"):
+        if key in snapshot:
+            setattr(budget, key, snapshot[key])
     reviewer = SafetyReviewer(
         run_id or "unknown-run",
         session_id=state.get("session_id", "") or "",
@@ -207,7 +216,10 @@ def _chain():
 
 
 def _tasks(state: dict) -> list[dict]:
-    return orch._normalize_tasks(state.get("tasks") or [])
+    tasks = state.get("tasks") or []
+    if "_task_status" in state:
+        return tasks
+    return dag.resolve(dag.normalize(tasks), orch._agent_deps)
 
 
 def _completed_ids(state: dict) -> set[str]:
@@ -220,6 +232,7 @@ def _refusal(state: dict, decision, note: str = "") -> dict:
     return {
         "final_response": text,
         "_refused": True,
+        "_task_status": {t["id"]: "rejected" for t in state.get("tasks", [])},
         "_stopped_reason": f"计划审查未通过（{note or decision.summary}）",
         "_safety": reviewer.summary(),
         **_budget_field(state),
@@ -281,6 +294,23 @@ async def memory_node(state: dict) -> dict:
     return {"_memories": block, "_recalled_memories": recalled}
 
 
+async def _publish_plan(state, tasks, dropped):
+    """Emit a fresh snapshot whenever an accepted batch changes the plan."""
+    steps = dag.display_steps(tasks)
+    labels = state.get("_agent_labels") or {}
+
+    def describe(t):
+        return {"id": t["id"], "agent": t["agent"], "depends_on": t["depends_on"],
+                "label": labels.get(t["agent"], t["agent"]), "prompt": (t.get("prompt") or "")[:120]}
+
+    await _emit(state, "plan", {
+        "run_id": state.get("run_id", ""), "tasks": [describe(t) for t in tasks],
+        "count": len(tasks), "dropped": dropped,
+        "steps": [{**describe(s), "step": s["step"], "reason": s["reason"]} for s in steps],
+    })
+    return steps
+
+
 async def plan_node(state: dict) -> dict:
     """Supervisor planning + plan validation + agent screening."""
     reviewer = _reviewer_for(state)
@@ -315,34 +345,17 @@ async def plan_node(state: dict) -> dict:
             **_budget_field(state),
         }
 
-    tasks = orch._normalize_tasks(merged.get("tasks") or [])
-    tasks = orch._normalize_tasks(
-        orch.validate_and_complete_plan(tasks, state.get("user_request", ""))
-    )
-    tasks, dropped = reviewer.screen_tasks(tasks)
+    try:
+        tasks = dag.normalize(merged.get("tasks") or [])
+        tasks = dag.normalize(orch.validate_and_complete_plan(tasks, state.get("user_request", "")))
+        tasks, dropped = reviewer.screen_tasks(tasks)
+        tasks = dag.resolve(tasks, orch._agent_deps)
+    except dag.PlanError as exc:
+        reason = f"执行计划无效，{exc}"
+        await _emit(state, "plan_error", {"run_id": run_id, "reason": reason})
+        return {"tasks": [], "final_response": reason, "_stopped_reason": reason}
 
-    plan_steps = merged.get("plan_steps") or []
-    labels = state.get("_agent_labels") or {}
-    await _emit(state, "plan", {
-        "run_id": run_id,
-        "tasks": [
-            {"agent": t.get("agent", ""),
-             "label": labels.get(t.get("agent", ""), t.get("agent", "")),
-             "prompt": (t.get("prompt") or "")[:120]}
-            for t in tasks
-        ],
-        "count": len(tasks),
-        "dropped": dropped,
-        "steps": [
-            {"step": s.get("step", i + 1),
-             "agent": s.get("agent", ""),
-             "label": labels.get(s.get("agent", ""), s.get("agent", "")),
-             "prompt": (s.get("prompt") or "")[:120],
-             "depends_on": s.get("depends_on", []),
-             "reason": s.get("reason", "")}
-            for i, s in enumerate(plan_steps)
-        ] if plan_steps else [],
-    })
+    plan_steps = await _publish_plan(state, tasks, dropped)
 
     if not tasks:
         return {
@@ -362,6 +375,7 @@ async def plan_node(state: dict) -> dict:
     return {
         "tasks": tasks,
         "plan_steps": plan_steps,
+        "_task_status": {t["id"]: "waiting" for t in tasks},
         "dropped_tasks": dropped,
         "_policy_observation": observation,
         **_budget_field(state),
@@ -422,106 +436,27 @@ async def review_plan_node(state: dict) -> dict:
 
 
 async def gate_node(state: dict) -> dict:
-    """Decide the next wave and resolve exactly one pending approval."""
-    reviewer = _reviewer_for(state)
-    run_id = state.get("run_id", "")
-
-    tasks = _tasks(state)
-    completed = _completed_ids(state)
-    all_ids = {t.get("id", "") for t in tasks}
-
-    if completed >= all_ids:
-        return {"_gate_stage": "done", **_budget_field(state)}
-
-    if not reviewer.budget.allow_wave():
-        reason = orch._budget_note(reviewer)
-        await _emit(state, "budget_exceeded", {
-            "run_id": run_id,
-            "reason": reason,
-            "budget": reviewer.budget.snapshot(),
+    """Interrupt only after the executor has drained and checkpointed live jobs."""
+    pending = state.get("_pending_approval")
+    if pending:
+        answer = interrupt(pending)
+        approved = _answer_approved(answer)
+        await _emit(state, "approval_resolved", {
+            "run_id": state.get("run_id", ""), "approval_id": pending["approval_id"],
+            "status": "approved" if approved else "rejected",
+            "decided_by": answer.get("decided_by", "human") if isinstance(answer, dict) else "human",
         })
-        return {
-            "_gate_stage": "done",
-            "_stopped_reason": reason,
-            **_budget_field(state),
-        }
+        return {"_decisions": {**state.get("_decisions", {}), pending["task_id"]: approved},
+                "_pending_approval": {}, "_gate_stage": "run", **_budget_field(state)}
 
-    wave = [
-        task for task in tasks
-        if task.get("id", "") not in completed
-        and all(d in completed for d in orch._task_deps(task, tasks))
-    ]
+    statuses = state.get("_task_status", {})
+    done = all(statuses.get(t["id"]) in dag.TERMINAL for t in _tasks(state))
+    return {"_gate_stage": "done" if done else "run", **_budget_field(state)}
 
-    if not wave:
-        pending = all_ids - completed
-        logger.warning(
-            "Agent Loop: deadlock — completed=%s, pending=%s", completed, pending
-        )
-        return {
-            "_gate_stage": "done",
-            "_stopped_reason": "检测到任务依赖死锁，提前结束执行",
-            **_budget_field(state),
-        }
 
-    decisions = dict(state.get("_decisions") or {})
-
-    # Resolve approvals one at a time: a single stable interrupt position.
-    for task in wave:
-        task_id = task.get("id", "")
-        if task_id in decisions:
-            continue
-
-        decision = reviewer.review_action(task)
-        reviewer.record_decision(decision, target=task_id)
-
-        if decision.requires_approval:
-            await _emit(state, "safety_review", {
-                "run_id": run_id, "gate": "action", **decision.to_dict(),
-            })
-            approval_id = uuid.uuid4().hex
-            answer = interrupt({
-                "run_id": run_id,
-                "approval_id": approval_id,
-                "gate": "action",
-                "risk": decision.risk,
-                "summary": decision.summary,
-                "reasons": decision.reasons[:5],
-                "task": task.get("prompt", "")[:180],
-                "agent": task.get("agent", ""),
-                "task_id": task_id,
-            })
-            approved = _answer_approved(answer)
-            decisions[task_id] = bool(approved)
-            await _emit(state, "approval_resolved", {
-                "run_id": run_id,
-                "approval_id": approval_id,
-                "status": "approved" if approved else "rejected",
-                "decided_by": (answer or {}).get("decided_by", "human")
-                if isinstance(answer, dict) else "human",
-            })
-            return {"_decisions": decisions, "_gate_stage": "pending",
-                    **_budget_field(state)}
-
-        if decision.blocked:
-            decisions[task_id] = False
-            await _emit(state, "safety_review", {
-                "run_id": run_id, "gate": "action", **decision.to_dict(),
-            })
-            blocks = list(state.get("safety_blocks") or [])
-            blocks.append(orch._block_record(task, decision, "action", "被安全策略拦截"))
-            # A blocked task counts as "resolved" so dependants are not stuck.
-            completed.add(task_id)
-            return {
-                "_decisions": decisions,
-                "_gate_stage": "pending",
-                "_completed": sorted(completed),
-                "safety_blocks": blocks,
-                **_budget_field(state),
-            }
-
-        decisions[task_id] = True
-
-    return {"_decisions": decisions, "_gate_stage": "run", **_budget_field(state)}
+def _primary_model(state, agent):
+    key = {"image_gen": "image_model_id", "video_gen": "video_model_id"}.get(agent, "chat_model_id")
+    return state.get(key) or key
 
 
 async def _run_one_task(state: dict, task: dict, worker_fn: Callable) -> dict:
@@ -558,9 +493,13 @@ async def _run_one_task(state: dict, task: dict, worker_fn: Callable) -> dict:
             if ctx:
                 ctx.span_id = attempt_span.span_id
             timeout = orch._task_timeout_seconds(agent)
-            output = await asyncio.wait_for(
-                worker_fn(orch._state_for_task(dict(state), current)), timeout=timeout
-            )
+            inputs = orch._state_for_task(dict(state), current)
+            call = worker_fn(inputs)
+            output = await asyncio.wait_for(call, timeout=timeout)
+        except asyncio.CancelledError:
+            chain.finish(attempt_span, status="cancelled")
+            chain.finish(task_span, status="cancelled", attempts=attempts)
+            raise
         except asyncio.TimeoutError:
             logger.error("Agent Loop: '%s' timed out", task.get("id"))
             output = {f"{agent}_results": [{"error": "task timed out"}]}
@@ -577,6 +516,8 @@ async def _run_one_task(state: dict, task: dict, worker_fn: Callable) -> dict:
             break
 
         reason = recovery.failure_reason(output)
+        if any(token in reason.lower() for token in ("429", "rate limit", "timeout", "timed out")):
+            reviewer.budget.throttle(_primary_model(state, agent))
         chain.finish(attempt_span, status="failed", error=reason)
 
         if attempts >= recovery.max_attempts():
@@ -633,7 +574,7 @@ def _local_enabled():
 
 
 async def _dispatch_task(state, task, workers, reviewer):
-    """Keep a task snapshot and bus alive until the worker finishes."""
+    """Keep a branch-scoped snapshot and bus alive until the worker finishes."""
     agent = task["agent"]
     inputs = orch._state_for_task(state, task)
     if not _local_enabled():
@@ -643,219 +584,275 @@ async def _dispatch_task(state, task, workers, reviewer):
             return await _run_one_task(inputs, task, workers[agent])
 
 
+async def _commit_task(state, item, reviewer, queue):
+    """Review a completed result before making any of its children runnable."""
+    task, output = item["task"], item["output"]
+    tid, agent = task["id"], task["agent"]
+    decision = reviewer.review_output(task, output)
+    reviewer.record_decision(decision, target=tid)
+    if decision.findings or decision.decision != "allow":
+        await _emit(state, "safety_review", {
+            "run_id": state.get("run_id", ""), "gate": "output", **decision.to_dict(),
+        })
+    output, _ = reviewer.scrub_output(output)
+    status = "failed" if item["unusable"] else "succeeded"
+    if item["unusable"] and output == {f"{agent}_results": []}:
+        status = "empty"
+    if not decision.allowed:
+        state["safety_blocks"].append(orch._block_record(task, decision, "output"))
+        status = "blocked"
+        output = {}
+
+    additions = output.get("_add_tasks")
+    if additions and status == "succeeded":
+        try:
+            if not isinstance(additions, list):
+                raise dag.PlanError(f"{tid} 的 _add_tasks 必须为列表")
+            size = len(state["tasks"])
+            extended = orch.extend_plan(state["tasks"], additions)
+            state["tasks"] = extended
+            queue.extend(extended[size:])
+            await _publish_plan(state, extended, state.get("dropped_tasks", []))
+        except dag.PlanError as exc:
+            status = "failed"
+            state["_stopped_reason"] = str(exc)
+            await _emit(state, "plan_error", {"task_id": tid, "reason": str(exc)})
+
+    # Only result channels may cross the worker boundary. Keep the old flat
+    # fields for synthesis and a per-task index for dispatching exact inputs.
+    results = {k: v for k, v in output.items() if k.endswith("_results") or k == "skill_outputs"}
+    if "messages" in output:
+        orch.merge_worker_results(state, [{"messages": output["messages"]}])
+    orch.merge_worker_results(state, [results])
+    state["_task_outputs"][tid] = results
+    accumulated = state["_accumulated"]
+    collected_html = state["_collected_html"]
+    for key in orch.RESULT_KEYS:
+        if key in output and output[key]:
+            value = output[key]
+            if key == "skill_outputs" and isinstance(value, dict):
+                target = accumulated.setdefault(key, {})
+                for sk_name, items in value.items():
+                    target.setdefault(sk_name, []).extend(items or [])
+                from backend.api import _HTML_DETECT_RE, save_skill_html
+                for sk_name, items in value.items():
+                    for entry in (items or []):
+                        if not isinstance(entry, dict):
+                            continue
+                        if entry.get("html_url"):
+                            collected_html.append({
+                                "skill_name": sk_name,
+                                "html_url": entry["html_url"],
+                                "title": entry.get("html_title", ""),
+                                "task": entry.get("task", ""),
+                            })
+                            continue
+                        text = entry.get("result", "")
+                        if isinstance(text, str) and _HTML_DETECT_RE.search(text[:500]):
+                            saved = save_skill_html(
+                                sk_name, text, title=entry.get("task", "")
+                            )
+                            entry["html_url"] = saved["html_url"]
+                            entry["html_title"] = saved["title"]
+                            collected_html.append({
+                                "skill_name": sk_name,
+                                "html_url": entry["html_url"],
+                                "title": entry.get("html_title", ""),
+                                "task": entry.get("task", ""),
+                            })
+            else:
+                accumulated.setdefault(key, []).extend(
+                    value if isinstance(value, list) else [value]
+                )
+
+    summary = orch._summarize_output(agent, output)
+    if status != "succeeded":
+        summary["summary"] = {"failed": "任务失败", "empty": "未找到可用数据",
+                              "blocked": "产物未通过审查"}.get(status, status)
+
+
+    try:
+        from backend.observability import TaskRecord, current_trace
+
+        trace = current_trace()
+        if trace is not None:
+            trace.add_task(TaskRecord(
+                agent=agent,
+                task_id=task.get("id", ""),
+                attempts=item["attempts"],
+                duration=item["duration"],
+                status="done" if status == "succeeded" else status,
+                result_key=summary.get("result_key", ""),
+                count=summary.get("count", 0),
+            ))
+    except Exception as exc:
+        logger.debug("Task trace skipped: %s", exc)
+
+    done_data = {
+        "agent": task.get("id") or task.get("agent", ""),
+        "agent_type": agent,
+        "label": _label(agent, state),
+        "task_id": task.get("id", ""),
+        "slide_index": task.get("slide_index"),
+        "status": "done" if status == "succeeded" else status,
+        "attempts": item["attempts"],
+        "duration": round(item["duration"], 2),
+        **summary,
+    }
+    if decision is not None and decision.findings:
+        done_data["review"] = {"risk": decision.risk, "summary": decision.summary}
+    await _emit(state, "agent_done", done_data)
+
+    queue.finish(tid, status)
+    if status == "succeeded":
+        state["_completed"].append(tid)
+
+
+async def _skip_task(state, queue, task, status, reason):
+    tid = task["id"]
+    queue.finish(tid, status)
+    await _emit(state, "agent_done", {
+        "agent": tid, "task_id": tid, "agent_type": task["agent"],
+        "label": _label(task["agent"], state), "status": status,
+        "summary": reason, "result_key": "", "count": 0,
+    })
+
+
+async def _authorize(state, reviewer, task):
+    """Return None when an approval needs a checkpoint before dispatch."""
+    tid = task["id"]
+    if tid in state["_decisions"]:
+        return state["_decisions"][tid]
+    decision = reviewer.review_action(task)
+    reviewer.record_decision(decision, target=tid)
+    if not decision.allowed:
+        await _emit(state, "safety_review", {
+            "run_id": state.get("run_id", ""), "gate": "action", **decision.to_dict(),
+        })
+    if decision.requires_approval:
+        state["_pending_approval"] = {
+            "run_id": state.get("run_id", ""), "approval_id": uuid.uuid4().hex,
+            "gate": "action", "risk": decision.risk, "summary": decision.summary,
+            "reasons": decision.reasons[:5], "task": task.get("prompt", "")[:180],
+            "agent": task["agent"], "task_id": tid,
+        }
+        return None
+    if decision.blocked:
+        state["safety_blocks"].append(orch._block_record(task, decision, "action", "被安全策略拦截"))
+    state["_decisions"][tid] = decision.allowed
+    return decision.allowed
+
+
 async def execute_node(state: dict) -> dict:
-    """Run the current wave in parallel and merge the results."""
+    """Schedule ready tasks, committing each result before releasing its dependants."""
+    from copy import deepcopy
+
     reviewer = _reviewer_for(state)
-    run_id = state.get("run_id", "")
+    budget = reviewer.budget
+    workers = orch._get_worker_registry()
     tasks = _tasks(state)
     completed = _completed_ids(state)
-    decisions = state.get("_decisions") or {}
-
-    workers = orch._get_worker_registry()
-    wave = [
-        task for task in tasks
-        if task.get("id", "") not in completed
-        and all(d in completed for d in orch._task_deps(task, tasks))
-        and decisions.get(task.get("id", "")) is not False
-        and workers.get(task.get("agent", ""))
-    ]
-
-    # Tasks marked rejected earlier must not stall the wave loop.
-    blocked_now = [
-        task for task in tasks
-        if task.get("id", "") not in completed
-        and all(d in completed for d in orch._task_deps(task, tasks))
-        and decisions.get(task.get("id", "")) is False
-    ]
-
-    blocks = list(state.get("safety_blocks") or [])
-
-    if blocked_now:
-        for task in blocked_now:
-            blocks.append({
-                "task_id": task.get("id", ""),
-                "agent": task.get("agent", ""),
-                "stage": "action",
-                "risk": "high",
-                "summary": "审批未通过",
-                "reasons": ["human rejected"],
-                "note": "审批未通过（human）",
-            })
-            completed.add(task.get("id", ""))
-            await _emit(state, "agent_done", {
-                "agent": task.get("id") or task.get("agent", ""),
-                "agent_type": task.get("agent", ""),
-                "label": _label(task.get("agent", ""), state),
-                "task_id": task.get("id", ""),
-                "status": "blocked",
-                "result_key": "",
-                "count": 0,
-                "summary": "已拦截：审批未通过",
-            })
-        if not wave:
-            return {
-                "_completed": sorted(completed),
-                "safety_blocks": blocks,
-                **_budget_field(state),
-            }
-
-    if not wave:
-        return {"_completed": sorted(completed), **_budget_field(state)}
-
-    if not reviewer.budget.allow_steps(len(wave)):
-        reason = orch._budget_note(reviewer)
-        await _emit(state, "budget_exceeded", {
-            "run_id": run_id, "reason": reason,
-            "budget": reviewer.budget.snapshot(),
-        })
-        return {"_gate_stage": "done", "_stopped_reason": reason,
-                **_budget_field(state)}
-
-    reviewer.budget.consume_wave()
-    reviewer.budget.consume_steps(len(wave))
-
-    for task in wave:
-        await _emit(state, "agent_start", {
-            "agent": task.get("id") or task.get("agent", ""),
-            "agent_type": task.get("agent", ""),
-            "label": _label(task.get("agent", ""), state),
-            "task": task.get("prompt", "")[:180],
-            "task_count": 1,
-            "task_id": task.get("id", ""),
-            "slide_index": task.get("slide_index"),
-        })
-
-    gathered = asyncio.gather(*[
-        _dispatch_task(state, task, workers, reviewer) for task in wave
-    ])
-    try:
-        while True:
-            done, _ = await asyncio.wait([gathered], timeout=30.0)
-            if done:
-                break
-            await _emit(state, "heartbeat", {})
-        results = list(await gathered)
-    except asyncio.CancelledError:
-        gathered.cancel()
-        await asyncio.gather(gathered, return_exceptions=True)
-        raise
-
-    merged_state = dict(state)
-    accumulated = dict(state.get("_accumulated") or {})
-    collected_html = list(state.get("_collected_html") or [])
-
-    for item in results:
-        task = item["task"]
-        output = item["output"]
-        agent = task.get("agent", "")
-
-        # Safety checkpoint 3 — output review + redaction.
-        decision = None
-        if isinstance(output, dict):
-            decision = reviewer.review_output(task, output)
-            reviewer.record_decision(decision, target=task.get("id", ""))
-            if decision.findings or decision.decision != "allow":
-                await _emit(state, "safety_review", {
-                    "run_id": run_id, "gate": "output", **decision.to_dict(),
-                })
-            output, _redacted = reviewer.scrub_output(output)
-
-        orch.merge_worker_results(merged_state, [output])
-        completed.add(task.get("id", ""))
-
-        for key in orch.RESULT_KEYS:
-            if key in output and output[key]:
-                value = output[key]
-                if key == "skill_outputs" and isinstance(value, dict):
-                    target = accumulated.setdefault(key, {})
-                    for sk_name, items in value.items():
-                        target.setdefault(sk_name, []).extend(items or [])
-                    from backend.api import _HTML_DETECT_RE, save_skill_html
-                    for sk_name, items in value.items():
-                        for entry in (items or []):
-                            if not isinstance(entry, dict):
-                                continue
-                            if entry.get("html_url"):
-                                collected_html.append({
-                                    "skill_name": sk_name,
-                                    "html_url": entry["html_url"],
-                                    "title": entry.get("html_title", ""),
-                                    "task": entry.get("task", ""),
-                                })
-                                continue
-                            text = entry.get("result", "")
-                            if isinstance(text, str) and _HTML_DETECT_RE.search(text[:500]):
-                                saved = save_skill_html(
-                                    sk_name, text, title=entry.get("task", "")
-                                )
-                                entry["html_url"] = saved["html_url"]
-                                entry["html_title"] = saved["title"]
-                                collected_html.append({
-                                    "skill_name": sk_name,
-                                    "html_url": entry["html_url"],
-                                    "title": entry.get("html_title", ""),
-                                    "task": entry.get("task", ""),
-                                })
-                else:
-                    accumulated.setdefault(key, []).extend(
-                        value if isinstance(value, list) else [value]
-                    )
-
-        summary = orch._summarize_output(agent, output)
-
-        try:
-            from backend.observability import TaskRecord, current_trace
-
-            trace = current_trace()
-            if trace is not None:
-                trace.add_task(TaskRecord(
-                    agent=agent,
-                    task_id=task.get("id", ""),
-                    attempts=item["attempts"],
-                    duration=item["duration"],
-                    status="failed" if item["unusable"] else "done",
-                    result_key=summary.get("result_key", ""),
-                    count=summary.get("count", 0),
-                ))
-        except Exception as exc:
-            logger.debug("Task trace skipped: %s", exc)
-
-        done_data = {
-            "agent": task.get("id") or task.get("agent", ""),
-            "agent_type": agent,
-            "label": _label(agent, state),
-            "task_id": task.get("id", ""),
-            "slide_index": task.get("slide_index"),
-            "status": "done",
-            "attempts": item["attempts"],
-            "duration": round(item["duration"], 2),
-            **summary,
-        }
-        if decision is not None and decision.findings:
-            done_data["review"] = {"risk": decision.risk, "summary": decision.summary}
-        await _emit(state, "agent_done", done_data)
-
-    result: dict[str, Any] = {
-        "tasks": merged_state.get("tasks") or tasks,
-        "research_results": merged_state.get("research_results", []),
-        "analyst_results": merged_state.get("analyst_results", []),
-        "chart_results": merged_state.get("chart_results", []),
-        "image_results": merged_state.get("image_results", []),
-        "video_results": merged_state.get("video_results", []),
-        "code_results": merged_state.get("code_results", []),
-        "skill_outputs": merged_state.get("skill_outputs") or {},
-        "messages": merged_state.get("messages", []),
-        "_completed": sorted(completed),
-        "_accumulated": accumulated,
-        "_collected_html": collected_html,
-        "safety_blocks": merged_state.get("safety_blocks") or blocks,
-        **_budget_field(state),
+    statuses = dict(state.get("_task_status") or {tid: "succeeded" for tid in completed})
+    depths = dict(state.get("_task_depths") or {})
+    queue = dag.ReadyQueue(tasks, statuses, depths, state.get("_depth_base", 0))
+    live = {
+        **state, "tasks": tasks, "_task_status": statuses, "_task_depths": depths,
+        "_completed": sorted(completed), "_task_outputs": dict(state.get("_task_outputs") or {}),
+        "_decisions": dict(state.get("_decisions") or {}),
+        "safety_blocks": list(state.get("safety_blocks") or []),
+        "_accumulated": deepcopy(state.get("_accumulated") or {}),
+        "_collected_html": list(state.get("_collected_html") or []),
     }
-    # Custom skills write their own ``*_results`` channels; carry them through.
-    for key, value in merged_state.items():
-        if key.endswith("_results") and key not in result:
-            result[key] = value
-    return result
+    running = {}
+    queued_at = {}
+    active = Counter()
+    awaiting_approval = False
+    local = _local_enabled()
+    try:
+        while running or (queue.ready and not awaiting_approval):
+            ready = [] if awaiting_approval else list(queue.ready.items())
+            for tid, task in ready:
+                queued_at.setdefault(tid, time.monotonic())
+                can_supplement = local and workers.get(task["agent"]) in (analyst_worker, chart_worker)
+                bad = queue.failed_inputs(task, can_supplement)
+                if bad or task["agent"] not in workers:
+                    reason = f"依赖任务未成功 {', '.join(bad)}" if bad else "Agent 不可用"
+                    await _skip_task(live, queue, task, "blocked", reason)
+                    continue
+                model = _primary_model(live, task["agent"])
+                if len(running) >= budget.max_concurrency or active[model] >= budget.model_limit(model):
+                    continue
+                if depths[tid] > budget.max_waves or not budget.allow_steps():
+                    reason = orch._budget_note(reviewer)
+                    live["_stopped_reason"] = reason
+                    await _emit(live, "budget_exceeded", {
+                        "run_id": live.get("run_id", ""), "reason": reason, "budget": budget.snapshot(),
+                    })
+                    await _skip_task(live, queue, task, "cancelled", reason)
+                    continue
+                allowed = await _authorize(live, reviewer, task)
+                if allowed is None:
+                    # Never call interrupt from the executor: resuming it would replay jobs.
+                    awaiting_approval = True
+                    break
+                if not allowed:
+                    blocked = any(b.get("task_id") == tid for b in live["safety_blocks"])
+                    if not blocked:
+                        live["safety_blocks"].append({
+                            "task_id": tid, "agent": task["agent"], "stage": "action",
+                            "risk": "high", "summary": "审批未通过", "reasons": ["human rejected"],
+                        })
+                    await _skip_task(live, queue, task, "blocked" if blocked else "rejected", "审批未通过")
+                    continue
+
+                queue.ready.pop(tid)
+                statuses[tid] = "running"
+                budget.waves = max(budget.waves, depths[tid])
+                budget.consume_steps()
+                delay = time.monotonic() - queued_at.pop(tid)
+                budget.queue_seconds += delay
+                await _emit(live, "agent_start", {
+                    "agent": tid, "agent_type": task["agent"], "task_id": tid,
+                    "label": _label(task["agent"], live), "task": task.get("prompt", "")[:180],
+                    "task_count": 1, "slide_index": task.get("slide_index"),
+                    "queue_seconds": round(delay, 4), "depends_on": task["depends_on"],
+                })
+                job = asyncio.create_task(_dispatch_task(live, task, workers, reviewer))
+                running[job] = (task, model)
+                active[model] += 1
+                budget.peak_concurrency = max(budget.peak_concurrency, len(running))
+                budget.peak_by_model[model] = max(budget.peak_by_model.get(model, 0), active[model])
+
+            if not running:
+                continue
+            done, _ = await asyncio.wait(running, timeout=30, return_when=asyncio.FIRST_COMPLETED)
+            if not done:
+                await _emit(live, "heartbeat", {})
+            for job in done:
+                task, model = running.pop(job)
+                active[model] -= 1
+                if job.cancelled():
+                    await _skip_task(live, queue, task, "cancelled", "任务已取消")
+                    continue
+                item = job.result()
+                await _commit_task(live, item, reviewer, queue)
+                if statuses[task["id"]] == "succeeded" and item["attempts"] == 1:
+                    budget.recover_capacity(model)
+    finally:
+        for job in running:
+            job.cancel()
+        if running:
+            await asyncio.gather(*running, return_exceptions=True)
+            for task, _ in running.values():
+                await _skip_task(live, queue, task, "cancelled", "运行已取消")
+
+    result = {k: v for k, v in live.items() if k.endswith("_results") or k in {
+        "tasks", "messages", "skill_outputs", "_completed", "_task_status", "_task_outputs",
+        "_task_depths", "_decisions", "_pending_approval", "_stopped_reason",
+        "_accumulated", "_collected_html", "safety_blocks",
+    }}
+    result["plan_steps"] = dag.display_steps(live["tasks"])
+    return {**result, **_budget_field(state)}
 
 
 async def verify_node(state: dict) -> dict:
@@ -901,6 +898,12 @@ async def remediate_node(state: dict) -> dict:
         return {"_needs_remediation": False, **_budget_field(state)}
 
     reviewer.budget.consume_replan()
+    try:
+        extended = orch.extend_plan(tasks, remediation)
+    except dag.PlanError as exc:
+        reason = f"补救计划无效，{exc}"
+        await _emit(state, "plan_error", {"run_id": run_id, "reason": reason})
+        return {"_needs_remediation": False, "_stopped_reason": reason, **_budget_field(state)}
     chain = _chain()
     from backend.observability import KIND_REMEDIATE
 
@@ -929,8 +932,13 @@ async def remediate_node(state: dict) -> dict:
         ],
     })
 
+    steps = await _publish_plan(state, extended, state.get("dropped_tasks", []))
     return {
-        "tasks": orch._normalize_tasks(tasks + remediation),
+        "tasks": extended,
+        "_depth_base": reviewer.budget.waves,
+        "plan_steps": steps,
+        "_task_status": {**state.get("_task_status", {}),
+                         **{t["id"]: "waiting" for t in extended[len(tasks):]}},
         "_needs_remediation": True,
         **_budget_field(state),
     }

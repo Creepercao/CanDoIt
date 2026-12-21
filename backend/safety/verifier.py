@@ -268,7 +268,33 @@ def deterministic_checks(
         if agent and agent not in agents:
             agents.append(agent)
     for agent in agents:
-        criteria.append(_step_criterion(agent, state, catalog))
+        # Repeated workers can produce several independent deliverables. An
+        # unrelated success must never hide a blocked or failed sibling.
+        statuses = state.get("_task_status", {})
+        group = [t for t in tasks if t.get("agent") == agent]
+        faults = {"failed", "blocked", "rejected", "cancelled"}
+        missing = [
+            t for t in group if statuses.get(t.get("id")) in faults
+            and not t.get("_remediation") and not t.get("_replanned")
+        ]
+        criterion = _step_criterion(agent, state, catalog)
+        if missing:
+            repaired = {
+                t.get("_criterion") for t in group
+                if t.get("_remediation") and statuses.get(t.get("id")) == "succeeded"
+            }
+            for task in missing:
+                tid = task["id"]
+                key = f"step:{agent}:{tid}"
+                if key not in repaired:
+                    criteria.append({
+                        **criterion, "id": key, "task_id": tid, "status": "unmet",
+                        "label": f"{criterion['label']} ({tid})",
+                        "evidence": f"{tid} · {statuses[tid]}",
+                    })
+            if not any(statuses.get(t.get("id")) == "succeeded" for t in group):
+                continue
+        criteria.append(criterion)
 
     for rule in _requested_rules(user_request):
         try:

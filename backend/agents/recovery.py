@@ -262,7 +262,7 @@ async def replan(
 
     known = set(catalog)
     planned: list[dict] = []
-    for step in (data.get("plan") or [])[:max_steps]:
+    for number, step in enumerate((data.get("plan") or [])[:max_steps], 1):
         if not isinstance(step, dict):
             continue
         agent = str(step.get("agent") or "").strip()
@@ -273,6 +273,8 @@ async def replan(
         if entry.get("has_worker") is False:
             continue
         planned.append({
+            "step": step.get("step", number),
+            "id": step.get("id"),
             "agent": agent,
             "prompt": str(step.get("prompt") or "")[:600],
             "depends_on": step.get("depends_on") or [],
