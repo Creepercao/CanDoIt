@@ -365,6 +365,7 @@ Agent 安全层是编排循环的旁路守卫，不改变 Wave 调度语义：
 | 能力 | 行为 | 关键开关 |
 |------|------|----------|
 | 本地 A2A V1.0 | 同一进程内按名称发现、请求、回复和委派，复用现有 Worker | `AGENT_LOCAL_A2A` |
+| 自主协作 V2.0 | 由模型按当前分支的证据决定补查、委派、修订、提交或报告缺口 | `AGENT_A2A_AUTONOMY`、`AGENT_A2A_MAX_ROUNDS` |
 | 自我纠错重试 | 产出不可用时重跑任务；瞬时失败（429/5xx/超时/连接）指数退避后原样重试，语义失败（空产出/报错）把原因追加到任务提示词让 agent 自己修 | `AGENT_TASK_MAX_ATTEMPTS`、`AGENT_MAX_RETRIES` |
 | 增量重规划 | 目标确认发现缺口时，让 supervisor 基于「已执行步骤 + 失败原因 + 已产出物 + 缺口」重新规划**剩余**步骤，模型不可用时回退到按缺口补齐 | `AGENT_LLM_REPLAN`、`AGENT_MAX_REPLANS` |
 | 多跳研究 | 检索 → 缺口分析 → 再检索；已搜查询不重复，空轮改为换问法；来源编号并要求 `[n]` 引用 | `AGENT_RESEARCH_MAX_HOPS` |
@@ -413,6 +414,18 @@ if ctx and ctx.discover("research"):
 | `await ctx.reply(ctx.incoming, result)` | 接收方显式回复一次，Worker 结束后经审查投递。省略时自动使用 Worker 返回的字典 |
 
 请求默认超时 60 秒。每次获准执行的子请求占用一个 `AGENT_MAX_STEPS` 步数，可在安全审计中按 `a2a.request` 查询。循环请求、预算不足、被拦截或需人工审批的请求会抛出 `LocalCallError`。需要人工审批的操作应交给主流程。将 `AGENT_LOCAL_A2A=0` 并重启后端及使用中的 Celery Worker 即可关闭。离线验证可运行 `python -m pytest backend/tests/test_local_a2a.py -q`。
+
+#### 本地 A2A V2.0 自主协作
+
+默认启用。内置 Research 在检索后检查结果，Analyst、Chart 和 PPT Planner 在生成产物前检查输入。模型每轮返回一个 JSON 动作，由[协作模块](backend/agents/a2a/collaboration.py)校验并执行。消息在进程内传递，决策会调用配置的路由模型或对话模型。要完全离线运行，还需要配置本地模型和本地数据源。
+
+例如，绘制三年销量时，Analyst 可以向 Research 追问缺失的年份。Chart 若发现单位冲突，可以把当前数据和修订要求发给 Analyst，再根据回复决定是否制图。
+
+- 模型能发现同伴、提问、委派、请求修订、提交产物和报告问题。只能联系当前允许的 Research 或 Analyst。收到请求的同伴执行一次专业任务，PPT 分页与组装仍由 DAG 调度。
+- 每个参与的顶层任务通常增加至少一次模型调用。单次决策超时 30 秒，首轮模型不可用时退回 V1.0 规则。轮次包含发现与提交，默认最多 5 轮。需审批、预算不足、反复请求或证据不可用时终止当前协作，交由主管验证和按预算补救。
+- 在安全审计中查询 `a2a.collaboration` 可查看任务的决策、消息关联 ID、耗时、模型返回的 Token 用量和停止原因。仍未解决的缺口会附在答复末尾。
+
+设置 `AGENT_A2A_AUTONOMY=0` 保留 V1.0 通信和规则协作。更新配置后重启后端和使用中的 Celery Worker。运行 `python -m pytest backend/tests/test_a2a_collaboration.py -q -s` 可用模拟模型和检索数据进行离线对照。
 
 **代码执行的隔离边界**（重要）：临时工作目录、环境变量白名单（provider 凭据不会出现在子进程里）、`python -I` 隔离模式、墙钟超时、输出上限，POSIX 上还有 CPU/内存/进程数 rlimit，并且执行前会用注入规则扫描源码。这**不是容器级隔离**；若对模型产出的代码不放心，设 `AGENT_CODE_EXEC=0` 关闭，或把后端整体跑在容器里。
 
@@ -851,6 +864,8 @@ SKILL = Skill(
 | `AGENT_MAX_WALL_SECONDS` | 单次运行墙钟上限（秒） | `1800` |
 | `AGENT_TASK_TIMEOUT_SECONDS` | 单个任务硬超时（秒，可按代理覆盖） | `600` |
 | `AGENT_LOCAL_A2A` | 启用进程内 Agent 通信，设为 `0` 关闭 | `1` |
+| `AGENT_A2A_AUTONOMY` | 启用模型自主协作，设为 `0` 使用 V1.0 规则 | `1` |
+| `AGENT_A2A_MAX_ROUNDS` | 每个顶层任务的决策轮次上限，取值 1 到 10 | `5` |
 | `AGENT_TASK_MAX_ATTEMPTS` | 单个任务的尝试次数（含首次） | `3` |
 | `AGENT_MAX_RETRIES` | 单次运行允许的总重试次数 | `12` |
 | `AGENT_RETRY_BASE_SECONDS` / `AGENT_RETRY_MAX_SECONDS` | 瞬时失败退避的基数与上限 | `2` / `20` |

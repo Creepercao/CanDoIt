@@ -275,7 +275,8 @@ def deterministic_checks(
         faults = {"failed", "blocked", "rejected", "cancelled"}
         missing = [
             t for t in group if statuses.get(t.get("id")) in faults
-            and not t.get("_remediation") and not t.get("_replanned")
+            and (not (t.get("_remediation") or t.get("_replanned"))
+                 or state.get("_collaboration", {}).get(t.get("id"), {}).get("issue"))
         ]
         criterion = _step_criterion(agent, state, catalog)
         if missing:
@@ -290,7 +291,8 @@ def deterministic_checks(
                     criteria.append({
                         **criterion, "id": key, "task_id": tid, "status": "unmet",
                         "label": f"{criterion['label']} ({tid})",
-                        "evidence": f"{tid} · {statuses[tid]}",
+                        "evidence": (state.get("_collaboration", {}).get(tid, {}).get("issue")
+                                     or f"{tid} · {statuses[tid]}"),
                     })
             if not any(statuses.get(t.get("id")) == "succeeded" for t in group):
                 continue

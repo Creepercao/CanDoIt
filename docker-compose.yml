@@ -51,6 +51,8 @@ services:
       # Run state survives a container restart (shared ./outputs volume).
       - AGENT_CHECKPOINT_BACKEND=sqlite
       - AGENT_LOCAL_A2A=${AGENT_LOCAL_A2A:-1}
+      - AGENT_A2A_AUTONOMY=${AGENT_A2A_AUTONOMY:-1}
+      - AGENT_A2A_MAX_ROUNDS=${AGENT_A2A_MAX_ROUNDS:-5}
       - AGENT_MAX_CONCURRENCY=${AGENT_MAX_CONCURRENCY:-8}
       - AGENT_MAX_MODEL_CONCURRENCY=${AGENT_MAX_MODEL_CONCURRENCY:-4}
       - AGENT_CHECKPOINT_PATH=/app/outputs/checkpoints/graph.sqlite
@@ -84,6 +86,8 @@ services:
       - CELERY_RESULT_BACKEND=redis://redis:6379/1
       - AGENT_CHECKPOINT_BACKEND=sqlite
       - AGENT_LOCAL_A2A=${AGENT_LOCAL_A2A:-1}
+      - AGENT_A2A_AUTONOMY=${AGENT_A2A_AUTONOMY:-1}
+      - AGENT_A2A_MAX_ROUNDS=${AGENT_A2A_MAX_ROUNDS:-5}
       - AGENT_MAX_CONCURRENCY=${AGENT_MAX_CONCURRENCY:-8}
       - AGENT_MAX_MODEL_CONCURRENCY=${AGENT_MAX_MODEL_CONCURRENCY:-4}
       - AGENT_CHECKPOINT_PATH=/app/outputs/checkpoints/graph.sqlite

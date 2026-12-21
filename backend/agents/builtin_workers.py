@@ -21,6 +21,7 @@ from bs4 import BeautifulSoup
 from langchain_core.messages import HumanMessage
 
 from backend.agents.a2a import LocalCallError, Task, current_context
+from backend.safety.injection import wrap_untrusted
 from backend.models.provider import create_chat_model
 from backend.tools.image_gen import generate_image
 from backend.tools.video_gen import generate_video
@@ -828,7 +829,7 @@ def _research_text(rows: list[dict], *, usable_only: bool = True) -> str:
 
 def _collaboration_context(state: dict, task: dict):
     # Never turn a retry into another round of peer calls.
-    if task.get("_retry_of"):
+    if task.get("_retry_of") or state.get("_a2a_managed") or (task.get("data") or {}).get("collaboration"):
         return None
     return current_context()
 
@@ -864,6 +865,12 @@ async def analyst_worker(state: dict) -> dict:
         prompt_text = task.get("prompt", "")
         source = data_source or prompt_text
         try:
+            incoming = current_context()
+            if incoming and incoming.incoming and incoming.incoming.task.data.get("collaboration"):
+                evidence = incoming.incoming.task.data.get("evidence", "")
+                source = (f"核对要求：{prompt_text}\n仅允许有明确依据的等值单位换算，"
+                          "在 y_label 标明统一单位。无法核实时返回 viable=false。\n"
+                          + wrap_untrusted(evidence, source="a2a", limit=5400))
             prompt = ANALYST_PROMPT.format(text=source[:6000])
             resp = await llm.ainvoke([HumanMessage(content=prompt)])
             content = resp.content if hasattr(resp, "content") else str(resp)
@@ -1177,6 +1184,10 @@ async def ppt_planner_worker(state: dict) -> dict:
         (r.get("synthesis", "") + "\n" + r.get("raw_text", "")[:1200]).strip()
         for r in research_data if isinstance(r, dict)
     )[:9000]
+    if state.get("_a2a_managed") and state.get("analyst_results"):
+        research_text += "\n" + wrap_untrusted(
+            json.dumps(state["analyst_results"], ensure_ascii=False), source="analyst", limit=2500,
+        )
 
     llm = _get_chat_llm(state)
     planner_prompt = f"""你是演示文稿策划专家。基于用户请求和研究资料，规划一套 PPT/HTML 演示。
@@ -1589,6 +1600,8 @@ async def synthesizer_node(state: dict) -> dict:
     if state.get("final_response") or state.get("_skip_synthesizer"):
         return {}
 
+    from backend.agents.a2a.collaboration import gap_notice
+    notice = gap_notice(state)
     llm = _get_chat_llm(state)
 
     table_blocks = ""
@@ -1627,6 +1640,7 @@ Skill outputs: {_fmt(state.get("skill_outputs", {}))}
 {html_links_section}
 Include these tables in response (copy verbatim):
 {table_blocks}
+For revised charts, use the values and units of the final chart and table over earlier drafts.
 
 Create comprehensive markdown response with data tables and chart descriptions.
 If there are Generated HTML Files above, you MUST include them as [Title](url) markdown links."""
@@ -1649,9 +1663,9 @@ If there are Generated HTML Files above, you MUST include them as [Title](url) m
             if syn and len(syn) > 50:
                 research_text = syn[:2000]
                 break
-        return {"final_response": research_text or "No data available."}
+        return {"final_response": (research_text or "No data available.") + notice}
 
-    return {"final_response": full}
+    return {"final_response": full + notice}
 
 
 # ── Worker Map ──

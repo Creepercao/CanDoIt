@@ -35,7 +35,7 @@ class Message:
     receiver: str
     parent_task_id: str
     task: Task
-    kind: Literal["send", "ask", "delegate", "reply"]
+    kind: Literal["send", "ask", "delegate", "revision", "reply"]
     message_id: str = field(default_factory=lambda: uuid4().hex)
     reply_to: str = ""
     artifact: Artifact | None = None

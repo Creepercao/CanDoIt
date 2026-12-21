@@ -175,6 +175,7 @@ SPEC = {"viable": True, "chart_type": "bar", "title": "Sales",
 @pytest.fixture
 def pipeline(monkeypatch, safety_env, fake_skills):
     # Use real YAML, analyst, chart, worker dispatch and graph state merging.
+    monkeypatch.setenv("AGENT_A2A_AUTONOMY", "0")  # V1 rule-based fallback contract
     for skill in load_builtin_agents():
         fake_skills.register(skill)
     monkeypatch.setenv("AGENT_LOCAL_A2A", "1")

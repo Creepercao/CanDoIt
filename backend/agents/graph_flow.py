@@ -46,6 +46,7 @@ from langgraph.types import interrupt
 from backend.agents import dag, orchestrator as orch
 from backend.agents.a2a.runtime import wave_bus
 from backend.agents.a2a import current_context
+from backend.agents.a2a.collaboration import new_session
 from backend.agents.builtin_workers import analyst_worker, chart_worker
 from backend.mq import get_event_bus
 from backend.safety.budget import RunBudget
@@ -96,6 +97,7 @@ class AgentState(TypedDict, total=False):
     _completed: list
     _task_status: dict
     _task_outputs: dict
+    _collaboration: dict
     _pending_approval: dict
     _task_depths: dict
     _depth_base: int
@@ -475,6 +477,7 @@ async def _run_one_task(state: dict, task: dict, worker_fn: Callable) -> dict:
     output: dict = {}
     current = task
     started = time.monotonic()
+    session = new_session(current_context(), worker_fn, reviewer)
 
     task_span = chain.start(
         KIND_TASK, agent, agent=agent, parent_id=_root(state),
@@ -494,7 +497,7 @@ async def _run_one_task(state: dict, task: dict, worker_fn: Callable) -> dict:
                 ctx.span_id = attempt_span.span_id
             timeout = orch._task_timeout_seconds(agent)
             inputs = orch._state_for_task(dict(state), current)
-            call = worker_fn(inputs)
+            call = session.run(inputs, worker_fn) if session else worker_fn(inputs)
             output = await asyncio.wait_for(call, timeout=timeout)
         except asyncio.CancelledError:
             chain.finish(attempt_span, status="cancelled")
@@ -520,6 +523,8 @@ async def _run_one_task(state: dict, task: dict, worker_fn: Callable) -> dict:
             reviewer.budget.throttle(_primary_model(state, agent))
         chain.finish(attempt_span, status="failed", error=reason)
 
+        if session and session.issue:
+            break  # supervisor handles unresolved cooperation, not blind worker retries
         if attempts >= recovery.max_attempts():
             break
         if not reviewer.budget.allow_retry():
@@ -566,6 +571,7 @@ async def _run_one_task(state: dict, task: dict, worker_fn: Callable) -> dict:
         "attempts": attempts,
         "duration": time.monotonic() - started,
         "unusable": recovery.is_unusable(output),
+        "collaboration": session.record() if session and session.stop else None,
     }
 
 
@@ -588,6 +594,11 @@ async def _commit_task(state, item, reviewer, queue):
     """Review a completed result before making any of its children runnable."""
     task, output = item["task"], item["output"]
     tid, agent = task["id"], task["agent"]
+    if item.get("collaboration"):
+        record = item["collaboration"]
+        state["_collaboration"][tid] = record
+        reviewer.record("a2a.collaboration", stage="action", target=tid,
+                        message=record["stop"], details=record)
     decision = reviewer.review_output(task, output)
     reviewer.record_decision(decision, target=tid)
     if decision.findings or decision.decision != "allow":
@@ -669,7 +680,8 @@ async def _commit_task(state, item, reviewer, queue):
     if status != "succeeded":
         summary["summary"] = {"failed": "任务失败", "empty": "未找到可用数据",
                               "blocked": "产物未通过审查"}.get(status, status)
-
+        if status == "failed" and item.get("collaboration", None):
+            summary["summary"] = item["collaboration"]["issue"] or summary["summary"]
 
     try:
         from backend.observability import TaskRecord, current_trace
@@ -758,6 +770,7 @@ async def execute_node(state: dict) -> dict:
     live = {
         **state, "tasks": tasks, "_task_status": statuses, "_task_depths": depths,
         "_completed": sorted(completed), "_task_outputs": dict(state.get("_task_outputs") or {}),
+        "_collaboration": dict(state.get("_collaboration") or {}),
         "_decisions": dict(state.get("_decisions") or {}),
         "safety_blocks": list(state.get("safety_blocks") or []),
         "_accumulated": deepcopy(state.get("_accumulated") or {}),
@@ -847,7 +860,7 @@ async def execute_node(state: dict) -> dict:
                 await _skip_task(live, queue, task, "cancelled", "运行已取消")
 
     result = {k: v for k, v in live.items() if k.endswith("_results") or k in {
-        "tasks", "messages", "skill_outputs", "_completed", "_task_status", "_task_outputs",
+        "tasks", "messages", "skill_outputs", "_completed", "_task_status", "_task_outputs", "_collaboration",
         "_task_depths", "_decisions", "_pending_approval", "_stopped_reason",
         "_accumulated", "_collected_html", "safety_blocks",
     }}

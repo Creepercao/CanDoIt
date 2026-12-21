@@ -35,6 +35,7 @@ class AgentContext:
     incoming: Message | None = None
     _response: dict | None = None
     span_id: str = ""
+    last_request_id: str = ""
 
     def has_completed(self, agent: str) -> bool:
         """Whether this branch has a finished upstream task for an agent."""
@@ -60,6 +61,9 @@ class AgentContext:
             task = Task(task["prompt"], task.get("data", {}))
         return await self._call(receiver, "delegate", task, timeout)
 
+    async def request_revision(self, receiver: str, task: Task, *, timeout=60) -> Message:
+        return await self._call(receiver, "revision", task, timeout)
+
     async def reply(self, message: Message, result: dict | str) -> dict:
         """Stage one explicit response for review and delivery when the worker exits."""
         if message is not self.incoming or message is None or message.kind == "send":
@@ -77,6 +81,7 @@ class AgentContext:
         request = Message(
             self._bus.run_id, self.agent, receiver, self.task_id, deepcopy(task), kind,
         )
+        self.last_request_id = request.message_id
         from backend.observability import current_trace
         from backend.observability.chain import KIND_A2A, RunChain
 

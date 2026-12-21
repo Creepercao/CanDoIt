@@ -117,6 +117,11 @@ async def _synthesize(state: dict, bus, run_id: str) -> str:
         logger.error("Synthesis streaming failed: %s", exc)
         await bus.publish(run_id, "error", {"error": f"Synthesis failed: {exc}"})
 
+    from backend.agents.a2a.collaboration import gap_notice
+    notice = gap_notice(state)
+    if notice:
+        chunks.append(notice)
+        await bus.publish(run_id, "token", {"text": notice})
     return "".join(chunks)
 
 

@@ -160,6 +160,7 @@ def _state_for_task(state: dict, task: dict) -> dict:
     from copy import deepcopy
 
     task_state = dict(state)
+    task_state.pop("_collaboration", None)
     outputs = task_state.pop("_task_outputs", {})
     if outputs:
         for key in list(task_state):

@@ -501,6 +501,12 @@ async def _stream_chat_inner(req: ChatRequest, state: dict,
         yield _sse("done", {})
         return
 
+    from backend.agents.a2a.collaboration import gap_notice
+    notice = gap_notice(state)
+    if notice:
+        full_response += notice
+        yield _sse("token", {"text": notice})
+
     # Record delivery in the audit trail so a run has an explicit ending.
     try:
         get_audit_log().record(
