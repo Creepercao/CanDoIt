@@ -15,6 +15,8 @@ const error = ref('')
 const queue = ref([])
 const active = ref(null)
 const reply = ref('')
+const handoffDrafts = ref({})
+const handoffNote = computed(() => handoffDrafts.value[active.value?.id]?.trim() || '')
 const catalog = ref(null)
 const catalogDate = ref('')
 const ruleQuery = ref('')
@@ -138,9 +140,12 @@ async function showTicket(ticket) {
 
 async function ticketAction(action) {
   await perform(async () => {
-    const updated = await request(`/tickets/${active.value.id}/actions`, 'post', {
-      action, text: ['reply', 'resolve'].includes(action) ? reply.value : null,
-    })
+    const id = active.value.id
+    const payload = { action }
+    if (action === 'reply' || action === 'resolve') payload.text = reply.value
+    if (action === 'release' && handoffNote.value) payload.handoff_note = handoffNote.value
+    const updated = await request(`/tickets/${id}/actions`, 'post', payload)
+    if (action === 'release' || action === 'resolve') delete handoffDrafts.value[id]
     active.value = action === 'release' ? null : updated
     reply.value = ''
     queue.value = await request('/tickets')
@@ -390,6 +395,7 @@ function timeLabel(value) {
             :disabled="busy" @click="showTicket(ticket)">
             <span class="queue-meta">顾客 {{ ticket.buyer.toUpperCase() }}<span>{{ statuses[ticket.status] }}</span></span>
             <strong>{{ ticket.summary }}</strong>
+            <small v-if="ticket.handoff_count">内部交接 {{ ticket.handoff_count }} 条</small>
             <small v-if="ticket.order_id">{{ ticket.order_id }}<span v-if="ticket.after_sale_id"> · 售后申请</span></small>
           </button>
         </section>
@@ -404,6 +410,15 @@ function timeLabel(value) {
                 <p>{{ active.citation.excerpt }}</p><code>{{ active.citation.rule_id }}</code>
               </details>
             </div>
+            <section v-if="active.handoff_notes.length" class="handoff" aria-label="内部交接记录">
+              <h3>内部交接记录 · 仅客服可见</h3>
+              <ol class="transcript">
+                <li v-for="note in active.handoff_notes" :key="note.id">
+                  <small>{{ timeLabel(note.created_at) }} · 客服 {{ note.author }}</small>
+                  <p>{{ note.note }}</p>
+                </li>
+              </ol>
+            </section>
             <ol v-if="active.messages.length" class="transcript" aria-label="会话记录">
               <li v-for="item in active.messages" :key="item.id">
                 <p v-if="item.query"><strong>顾客</strong> {{ item.query }}</p>
@@ -411,14 +426,26 @@ function timeLabel(value) {
               </li>
             </ol>
             <button v-if="active.status !== 'resolved' && !active.assigned" class="primary" :disabled="busy" @click="ticketAction('claim')">受理工单</button>
-            <form v-else-if="active.status === 'in_progress'" @submit.prevent="ticketAction('reply')">
-              <label>回复或处理说明<textarea v-model="reply" rows="3" maxlength="1000" required /></label>
-              <div class="actions">
-                <button class="primary" :disabled="busy || !reply.trim()">发送给顾客</button>
-                <button type="button" :disabled="busy || !reply.trim()" @click="ticketAction('resolve')">发送说明并结单</button>
-                <button type="button" :disabled="busy || Boolean(reply.trim())" @click="ticketAction('release')">退回待受理</button>
-              </div>
-            </form>
+            <template v-else-if="active.status === 'in_progress'">
+              <form @submit.prevent="ticketAction('reply')">
+                <label>回复或处理说明<textarea v-model="reply" :disabled="busy" rows="3" maxlength="1000" required /></label>
+                <div class="actions">
+                  <button class="primary" :disabled="busy || !reply.trim()">发送给顾客</button>
+                  <button type="button" :disabled="busy || !reply.trim() || !!handoffNote" @click="ticketAction('resolve')">发送说明并结单</button>
+                </div>
+              </form>
+              <section class="handoff" aria-label="退回工单">
+                <label>内部交接备注（选填，仅退回时保存）
+                  <textarea v-model="handoffDrafts[active.id]" :disabled="busy" rows="2" maxlength="1000"
+                    placeholder="记录已核实的内容及下一步，顾客不可见" />
+                </label>
+                <p v-if="reply.trim()" class="hint">请先发送或清空顾客回复，再退回工单。</p>
+                <p v-if="handoffNote" class="hint">如需直接结单，请先清空交接备注。</p>
+                <button type="button" :disabled="busy || !!reply.trim()" @click="ticketAction('release')">
+                  {{ handoffNote ? '保存备注并退回待受理' : '退回待受理' }}
+                </button>
+              </section>
+            </template>
             <p v-else class="hint">结单说明 · {{ active.resolution }}</p>
           </template>
         </section>
@@ -695,6 +722,8 @@ button:disabled { opacity: .55; cursor: default; }
 .evidence, .score { padding: .65rem .8rem; background: var(--paper); border-left: .2rem solid var(--teal); overflow-wrap: anywhere; }
 .evidence p, .record p { white-space: pre-wrap; overflow-wrap: anywhere; margin-top: .3rem; }
 .version-comparison { margin-top: .6rem; }
+.handoff { margin-top: .8rem; padding: .75rem; border: 1px solid var(--line); background: var(--paper); border-radius: .5rem; }
+.handoff button { margin-top: .5rem; }
 .version-comparison select { max-width: 100%; }
 .transcript { max-height: 23rem; overflow: auto; margin: .6rem 0; }
 .transcript li { border-bottom: 1px solid var(--line); padding: .4rem .1rem; overflow-wrap: anywhere; white-space: pre-wrap; }
