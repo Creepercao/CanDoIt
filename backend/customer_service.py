@@ -523,18 +523,31 @@ class SupportStore:
         with self.connect() as db:
             return identifier if db.execute("SELECT id FROM support_staff WHERE id = ?", (identifier,)).fetchone() else None
 
-    def queue(self, staff_id):
+    def queue(self, staff_id, *, status=None, search="", with_notes=False, after_sales_only=False):
+        conditions = ["(c.staff_id IS NULL OR c.staff_id = ?)"]
+        params = [staff_id]
+        if status:
+            conditions.append("t.status = ?")
+            params.append(status)
+        if after_sales_only:
+            conditions.append("a.id IS NOT NULL")
+        if with_notes:
+            conditions.append("EXISTS (SELECT 1 FROM ticket_handoff_notes n WHERE n.ticket_id = t.id)")
+        if search.strip():
+            conditions.append("(instr(lower(t.summary), lower(?)) OR instr(lower(t.order_id), lower(?)) OR instr(t.id, lower(?)))")
+            params.extend([search.strip()] * 3)
         with self.connect() as db:
-            rows = db.execute("""
-                SELECT t.id, t.summary, t.order_id, t.status, t.created_at, s.buyer, c.staff_id, a.id AS after_sale_id
+            rows = db.execute(f"""
+                SELECT t.id, t.summary, t.order_id, t.status, t.created_at, s.buyer, a.id AS after_sale_id,
+                       (SELECT COUNT(*) FROM ticket_handoff_notes n WHERE n.ticket_id = t.id) AS handoff_count
                 FROM tickets t JOIN sessions s ON s.id = t.session_id
                 LEFT JOIN ticket_claims c ON c.ticket_id = t.id
                 LEFT JOIN support_after_sales a ON a.ticket_id = t.id
-                WHERE c.staff_id IS NULL OR c.staff_id = ?
-                ORDER BY CASE t.status WHEN 'in_progress' THEN 0 WHEN 'pending' THEN 1 ELSE 2 END, t.created_at DESC
+                WHERE {" AND ".join(conditions)}
+                ORDER BY CASE t.status WHEN 'in_progress' THEN 0 WHEN 'pending' THEN 1 ELSE 2 END, t.created_at DESC, t.id
                 LIMIT 100
-            """, (staff_id,))
-            return [{key: row[key] for key in row.keys() if key != "staff_id"} for row in rows]
+            """, params)
+            return [dict(row) for row in rows]
 
     @staticmethod
     def _ticket(db, ticket_id, staff_id):
