@@ -372,6 +372,38 @@ Agent 安全层是编排循环的旁路守卫，不改变 Wave 调度语义：
 | 跨会话记忆 | 计划阶段按请求召回并注入提示词；运行后抽取记忆，偏好/事实自动生效，结论需人工确认 | `AGENT_MEMORY`、`AGENT_MEMORY_TOP_K` |
 | 运行可观测 | 采集 token / 耗时 / 重试 / 失败，按 agent 归属，落盘 `outputs/runs/` | `AGENT_MODEL_PRICING`（成本估算，可选） |
 
+#### 本地 A2A V1.0
+
+默认开启。每个任务使用独立的内存队列，可以请求已完成上游工作的 Agent。通信本身无需额外服务，模型和搜索仍使用项目原有配置。此版本使用项目内部消息格式，未提供官方 A2A 网络端点。
+
+- V1.0 规则模式下，Research 已执行但没有可用文本或结构化数据时，Analyst 可以再请求一次调研。补查跳过旧缓存。
+- 规则模式下，Chart 有调研文本、缺少图表数据，且分析结果为空或全部报错时，它可以委派 Analyst 提取数据。已有可用数据时直接绘图。
+- 直接请求会执行目标 Worker，不会展开它的依赖图。接收方读取调用方当前波次的输入副本和本次请求。只有调用方明确返回的字段才会合并进图状态。队列和等待中的回复不会写入检查点。
+
+在异步 Worker 中可以通过以下方式请求协助。
+
+```python
+from backend.agents.a2a import LocalCallError, current_context
+
+ctx = current_context()
+if ctx and ctx.discover("research"):
+    try:
+        reply = await ctx.ask("research", "补充 2023 年的销量和来源", timeout=60)
+        rows = reply.artifact.data.get("research_results", [])
+    except (LocalCallError, TimeoutError):
+        rows = []
+```
+
+| 接口 | 行为 |
+|---|---|
+| `ctx.discover(query)` | 在已启用的 Agent 名称、显示名、描述中查找，省略参数时列出全部 |
+| `await ctx.send(name, text)` | 等待目标处理，返回发出的消息 ID，丢弃业务结果 |
+| `await ctx.ask(name, text, data=payload)` | 返回带有 `reply_to` 和 `artifact.data` 的消息 |
+| `await ctx.delegate(name, {"prompt": text, "data": payload})` | 委派带独立任务 ID 的子任务并等待返回，接收方可从 `ctx.incoming.task.data` 读取参数 |
+| `await ctx.reply(ctx.incoming, result)` | 接收方显式回复一次，Worker 结束后经审查投递。省略时自动使用 Worker 返回的字典 |
+
+请求默认超时 60 秒。每次获准执行的子请求占用一个 `AGENT_MAX_STEPS` 步数，可在安全审计中按 `a2a.request` 查询。循环请求、预算不足、被拦截或需人工审批的请求会抛出 `LocalCallError`。需要人工审批的操作应交给主流程。将 `AGENT_LOCAL_A2A=0` 并重启后端及使用中的 Celery Worker 即可关闭。离线验证可运行 `python -m pytest backend/tests/test_local_a2a.py -q`。
+
 **代码执行的隔离边界**（重要）：临时工作目录、环境变量白名单（provider 凭据不会出现在子进程里）、`python -I` 隔离模式、墙钟超时、输出上限，POSIX 上还有 CPU/内存/进程数 rlimit，并且执行前会用注入规则扫描源码。这**不是容器级隔离**；若对模型产出的代码不放心，设 `AGENT_CODE_EXEC=0` 关闭，或把后端整体跑在容器里。
 
 **记忆的信任分级**：研究结论写错会静默污染后续所有回答，因此 `conclusion` 类记忆一律先进 `pending`，需在「🧠 记忆」选项卡确认后才参与召回；`fact` / `preference` 则自动生效。含密钥、密码等凭据的内容一律拒收。
@@ -805,6 +837,7 @@ SKILL = Skill(
 | `SAFETY_MAX_LLM_REVIEWS` | 单次运行允许的审查类 LLM 调用次数上限 | `6` |
 | `AGENT_MAX_STEPS` / `AGENT_MAX_WAVES` / `AGENT_MAX_REPLANS` | 单次运行的步骤/波次/补救轮次上限 | `32` / `12` / `1` |
 | `AGENT_MAX_WALL_SECONDS` | 单次运行墙钟上限（秒） | `1800` |
+| `AGENT_LOCAL_A2A` | 启用进程内 Agent 通信，设为 `0` 关闭 | `1` |
 | `AGENT_TASK_TIMEOUT_SECONDS` | 单个任务硬超时（秒，可按代理覆盖） | `600` |
 | `AGENT_TASK_MAX_ATTEMPTS` | 单个任务的尝试次数（含首次） | `3` |
 | `AGENT_MAX_RETRIES` | 单次运行允许的总重试次数 | `12` |

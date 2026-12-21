@@ -50,6 +50,7 @@ services:
       - CELERY_RESULT_BACKEND=redis://redis:6379/1
       # Run state survives a container restart (shared ./outputs volume).
       - AGENT_CHECKPOINT_BACKEND=sqlite
+      - AGENT_LOCAL_A2A=${AGENT_LOCAL_A2A:-1}
       - AGENT_CHECKPOINT_PATH=/app/outputs/checkpoints/graph.sqlite
     depends_on:
       redis:
@@ -80,6 +81,7 @@ services:
       - CELERY_BROKER_URL=amqp://guest:guest@rabbitmq:5672//
       - CELERY_RESULT_BACKEND=redis://redis:6379/1
       - AGENT_CHECKPOINT_BACKEND=sqlite
+      - AGENT_LOCAL_A2A=${AGENT_LOCAL_A2A:-1}
       - AGENT_CHECKPOINT_PATH=/app/outputs/checkpoints/graph.sqlite
     depends_on:
       redis:

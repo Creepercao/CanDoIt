@@ -44,6 +44,8 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.types import interrupt
 
 from backend.agents import orchestrator as orch
+from backend.agents.a2a.runtime import wave_bus
+from backend.agents.a2a import current_context
 from backend.mq import get_event_bus
 from backend.safety.budget import RunBudget
 from backend.safety.reviewer import SafetyReviewer
@@ -552,6 +554,9 @@ async def _run_one_task(state: dict, task: dict, worker_fn: Callable) -> dict:
             parent_id=task_span.span_id,
         )
         try:
+            ctx = current_context()
+            if ctx:
+                ctx.span_id = attempt_span.span_id
             timeout = orch._task_timeout_seconds(agent)
             output = await asyncio.wait_for(
                 worker_fn(orch._state_for_task(dict(state), current)), timeout=timeout
@@ -621,6 +626,21 @@ async def _run_one_task(state: dict, task: dict, worker_fn: Callable) -> dict:
         "duration": time.monotonic() - started,
         "unusable": recovery.is_unusable(output),
     }
+
+
+def _local_enabled():
+    return os.getenv("AGENT_LOCAL_A2A", "1").lower() not in ("0", "false", "off")
+
+
+async def _dispatch_task(state, task, workers, reviewer):
+    """Keep a task snapshot and bus alive until the worker finishes."""
+    agent = task["agent"]
+    inputs = orch._state_for_task(state, task)
+    if not _local_enabled():
+        return await _run_one_task(inputs, task, workers[agent])
+    async with wave_bus(state, workers, reviewer, inputs=inputs) as bus:
+        with bus.bind(agent, task["id"]):
+            return await _run_one_task(inputs, task, workers[agent])
 
 
 async def execute_node(state: dict) -> dict:
@@ -706,15 +726,19 @@ async def execute_node(state: dict) -> dict:
         })
 
     gathered = asyncio.gather(*[
-        _run_one_task(state, task, workers[task["agent"]]) for task in wave
+        _dispatch_task(state, task, workers, reviewer) for task in wave
     ])
-    while True:
-        done, _ = await asyncio.wait([gathered], timeout=30.0)
-        if done:
-            break
-        await _emit(state, "heartbeat", {})
-
-    results = list(await gathered)
+    try:
+        while True:
+            done, _ = await asyncio.wait([gathered], timeout=30.0)
+            if done:
+                break
+            await _emit(state, "heartbeat", {})
+        results = list(await gathered)
+    except asyncio.CancelledError:
+        gathered.cancel()
+        await asyncio.gather(gathered, return_exceptions=True)
+        raise
 
     merged_state = dict(state)
     accumulated = dict(state.get("_accumulated") or {})

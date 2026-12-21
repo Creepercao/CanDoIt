@@ -20,6 +20,7 @@ from bs4 import BeautifulSoup
 
 from langchain_core.messages import HumanMessage
 
+from backend.agents.a2a import LocalCallError, Task, current_context
 from backend.models.provider import create_chat_model
 from backend.tools.image_gen import generate_image
 from backend.tools.video_gen import generate_video
@@ -713,8 +714,11 @@ async def research_worker(state: dict) -> dict:
             rc = get_research_cache()
             # Try task prompt first, then user request (more stable across runs)
             user_req = state.get("user_request", "")
-            cached = await rc.get_similar(prompt_text)
-            if not cached and user_req and user_req != prompt_text:
+            # A follow-up should not return the same empty cached search.
+            ctx = current_context()
+            follow_up = ctx is not None and ctx.incoming is not None
+            cached = None if follow_up else await rc.get_similar(prompt_text)
+            if not follow_up and not cached and user_req and user_req != prompt_text:
                 cached = await rc.get_similar(user_req)
             if cached:
                 logger.info(f"Research cache HIT, skipping web search: {prompt_text[:60]}...")
@@ -812,18 +816,46 @@ async def research_worker(state: dict) -> dict:
 
 # ── Analyst Worker ──
 
+def _research_text(rows: list[dict], *, usable_only: bool = True) -> str:
+    return "\n\n".join(
+        (r.get("synthesis") or "") + "\n" + (r.get("raw_text") or "")[:2000]
+        for r in rows if not usable_only or (
+            not r.get("error") and
+            (r.get("raw_text") or r.get("synthesis") != "No data found from web search.")
+        )
+    )
+
+
+def _collaboration_context(state: dict, task: dict):
+    # Never turn a retry into another round of peer calls.
+    if task.get("_retry_of"):
+        return None
+    return current_context()
+
+
 async def analyst_worker(state: dict) -> dict:
     my_tasks = [t for t in state.get("tasks", []) if t.get("agent") == "analyst"]
     if not my_tasks:
         return {"analyst_results": []}
 
     research_data = state.get("research_results", [])
-    data_source = ""
-    if research_data:
-        data_source = "\n\n".join(
-            r.get("synthesis", "") + "\n" + r.get("raw_text", "")[:2000]
-            for r in research_data
-        )
+    data_source = _research_text(research_data, usable_only=False)
+    supplement = []
+    ctx = _collaboration_context(state, my_tasks[0])
+    if (ctx and (research_data or ctx.has_completed("research"))
+            and not _research_text(research_data).strip()
+            and not any(r.get("structured_data") for r in research_data)):
+        try:
+            request = next((r["task"] for r in research_data if r.get("task")), None)
+            request = request or my_tasks[0].get("prompt") or state.get("user_request", "")
+            reply = await ctx.ask("research", f"请补充可核实的数值和来源，供分析使用。{request}")
+            rows = reply.artifact.data.get("research_results", [])
+            extra = _research_text(rows).strip()
+            if extra:
+                data_source = extra
+                supplement = [r for r in rows if not r.get("error")]
+        except (LocalCallError, asyncio.TimeoutError) as exc:
+            logger.warning("Analyst follow-up unavailable: %s", exc)
 
     llm = _get_chat_llm(state)
     results = []
@@ -855,7 +887,10 @@ async def analyst_worker(state: dict) -> dict:
             logger.error(f"Analyst worker error: {e}")
             results.append({"task": prompt_text, "error": str(e)})
 
-    return {"analyst_results": results}
+    output = {"analyst_results": results}
+    if supplement:
+        output["research_results"] = supplement
+    return output
 
 
 # ── Chart Worker ──
@@ -865,9 +900,10 @@ async def chart_worker(state: dict) -> dict:
     if not my_tasks:
         return {"chart_results": []}
 
-    chart_spec = None
+    ctx = _collaboration_context(state, my_tasks[0])
+    chart_spec = ctx.incoming.task.data.get("structured_data") if ctx and ctx.incoming else None
     for r in state.get("analyst_results", []):
-        if r.get("structured_data"):
+        if not chart_spec and r.get("structured_data"):
             chart_spec = r["structured_data"]
             break
     if not chart_spec:
@@ -875,6 +911,19 @@ async def chart_worker(state: dict) -> dict:
             if r.get("structured_data"):
                 chart_spec = r["structured_data"]
                 break
+
+    delegated = []
+    if (ctx and not chart_spec and _research_text(state.get("research_results", [])).strip()
+            and all(r.get("error") for r in state.get("analyst_results", []))):
+        try:
+            reply = await ctx.delegate("analyst", Task(my_tasks[0].get("prompt", "")))
+            for row in reply.artifact.data.get("analyst_results", []):
+                if row.get("structured_data") and not row.get("error"):
+                    chart_spec = row["structured_data"]
+                    delegated.append(row)
+                    break
+        except (LocalCallError, asyncio.TimeoutError) as exc:
+            logger.warning("Chart delegation unavailable: %s", exc)
 
     results = []
     for task in my_tasks:
@@ -901,7 +950,10 @@ async def chart_worker(state: dict) -> dict:
             logger.error(f"Chart worker error: {e}")
             results.append({"task": prompt_text, "result": {"error": str(e)}})
 
-    return {"chart_results": results}
+    output = {"chart_results": results}
+    if delegated:
+        output["analyst_results"] = delegated
+    return output
 
 
 # ── Image Worker ──
