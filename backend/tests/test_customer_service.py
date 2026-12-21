@@ -267,6 +267,70 @@ def test_handoff_notes_follow_the_ticket_and_stay_out_of_the_shared_transcript(t
     assert store.ticket_detail(other, first)["handoff_notes"] == []
 
 
+def test_only_claimant_can_release_with_an_internal_note(api):
+    customer, _ = session(api)
+    first, second = staff_session(api), staff_session(api)
+    ticket = api.post(PREFIX + "/tickets", headers=customer,
+                      json={"request_id": uuid4().hex, "summary": "核对赠品"}).json()
+    path = PREFIX + "/staff/tickets/" + ticket["id"]
+    actions = path + "/actions"
+    release = {"action": "release", "handoff_note": "  仅内部核查拣货单  "}
+    assert api.post(actions, headers=first, json=release).status_code == 409
+    assert api.post(actions, headers=first, json={"action": "claim"}).status_code == 200
+    assert api.post(actions, headers=second, json=release).status_code == 404
+    for data in ({"action": "reply", "text": "收到"}, {"text": "误填"}, {"handoff_note": " "},
+                 {"handoff_note": "超" * 1001}):
+        assert api.post(actions, headers=first, json={**release, **data}).status_code == 422
+    assert api.post(actions, headers=first, json=release).json() == {"released": True, "id": ticket["id"]}
+    assert api.post(actions, headers=first, json=release).status_code == 409
+    assert api.get(path, headers=customer).status_code == 401
+    assert "拣货单" not in api.get(PREFIX + "/session", headers=customer).text
+    assert "拣货单" not in api.get(PREFIX + "/staff/tickets", headers=second).text
+    detail = api.post(actions, headers=second, json={"action": "claim"}).json()
+    assert [row["note"] for row in detail["handoff_notes"]] == ["仅内部核查拣货单"]
+    assert api.get(path, headers=first).status_code == 404
+
+
+def test_queue_matches_literal_search_before_limiting_results(tmp_path):
+    store = SupportStore(tmp_path / "support.sqlite")
+    customer = store.create_session("a")
+    operator = store.staff_id(store.start_staff())
+    oldest = store.submit_ticket(customer, uuid4().hex, "DEMO-1001", "补发 50%_A")["id"]
+    for index in range(101):
+        store.submit_ticket(customer, uuid4().hex, None, f"普通工单 {index}")
+    page = store.queue(operator)
+    assert len(page) == 100 and oldest not in {row["id"] for row in page}
+    for term in ("  demo-1001  ", "%_a", oldest.upper()):
+        assert [row["id"] for row in store.queue(operator, search=term)] == [oldest]
+    assert store.queue(operator, search="50%_a", status="resolved") == []
+
+
+def test_staff_queue_filters_preserve_ownership_and_do_not_search_private_notes(api):
+    buyer, _ = session(api)
+    first, second = staff_session(api), staff_session(api)
+    sale = api.post(PREFIX + "/after-sales", headers=buyer,
+                    json={"order_id": "DEMO-1001", "summary": "查询申请"}).json()
+    api.post(PREFIX + "/tickets", headers=buyer, json={"request_id": uuid4().hex, "summary": "查询物流"})
+    queue = PREFIX + "/staff/tickets"
+    actions = f"{queue}/{sale['ticket_id']}/actions"
+    filters = {"search": "查询", "status": "pending", "after_sales_only": True, "with_notes": True}
+    assert api.get(queue, params=filters).status_code == 401
+    for invalid in ({"status": "all"}, {"search": "x" * 101}):
+        assert api.get(queue, headers=first, params=invalid).status_code == 422
+    assert api.get(queue, headers=first, params=filters).json() == []
+    assert len(api.get(queue, headers=first, params={"search": "查询"}).json()) == 2
+    assert len(api.get(queue, headers=first, params={"after_sales_only": True}).json()) == 1
+    api.post(actions, headers=first, json={"action": "claim"})
+    api.post(actions, headers=first, json={"action": "release", "handoff_note": "联系仓库"})
+    rows = api.get(queue, headers=second, params=filters).json()
+    assert [(row["id"], row["handoff_count"]) for row in rows] == [(sale["ticket_id"], 1)]
+    assert api.get(queue, headers=second, params={"search": "联系仓库"}).json() == []
+    assert api.post(actions, headers=second, json={"action": "claim"}).status_code == 200
+    filters["status"] = "in_progress"
+    assert api.get(queue, headers=first, params=filters).json() == []
+    assert len(api.get(queue, headers=second, params=filters).json()) == 1
+
+
 def test_releasing_a_ticket_preserves_transcript_and_allows_another_operator(api):
     customer, _ = session(api)
     first, second = staff_session(api), staff_session(api)
