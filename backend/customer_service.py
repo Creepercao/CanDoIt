@@ -312,6 +312,11 @@ class SupportStore:
                 CREATE TABLE IF NOT EXISTS ticket_claims (
                     ticket_id TEXT PRIMARY KEY REFERENCES tickets(id), staff_id TEXT NOT NULL REFERENCES support_staff(id)
                 );
+                CREATE TABLE IF NOT EXISTS ticket_handoff_notes (
+                    id INTEGER PRIMARY KEY, ticket_id TEXT NOT NULL REFERENCES tickets(id),
+                    staff_id TEXT NOT NULL REFERENCES support_staff(id), note TEXT NOT NULL, created_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS ticket_handoff_notes_ticket ON ticket_handoff_notes(ticket_id, id);
                 CREATE TABLE IF NOT EXISTS support_after_sales (
                     id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(id),
                     order_id TEXT NOT NULL, ticket_id TEXT UNIQUE NOT NULL REFERENCES tickets(id),
@@ -550,12 +555,17 @@ class SupportStore:
             source = db.execute("""SELECT m.answer FROM ticket_sources s JOIN support_messages m ON m.id = s.message_id
                                 WHERE s.ticket_id = ?""", (ticket_id,)).fetchone()
             evidence = json.loads(source["answer"]) if source else {}
+            notes = db.execute("""
+                SELECT id, substr(staff_id, 1, 12) AS author, note, created_at
+                FROM ticket_handoff_notes WHERE ticket_id = ? ORDER BY id DESC
+            """, (ticket_id,))
             return {key: row[key] for key in ("id", "summary", "status", "resolution", "created_at")} | {
+                "handoff_notes": [dict(note) for note in notes],
                 "buyer": buyer, "order": visible_order(buyer, row["order_id"]), "messages": messages,
                 "citation": evidence.get("citation", citation), "checks": evidence.get("checks", []),
                 "assigned": row["staff_id"] is not None}
 
-    def act_on_ticket(self, ticket_id, staff_id, action, text=None):
+    def act_on_ticket(self, ticket_id, staff_id, action, text=None, *, handoff_note=None):
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             ticket = self._ticket(db, ticket_id, staff_id)
@@ -572,6 +582,11 @@ class SupportStore:
             if ticket["staff_id"] != staff_id or ticket["status"] != "in_progress":
                 raise ValueError("请先受理这张工单。")
             if action == "release":
+                if handoff_note:
+                    db.execute("""
+                        INSERT INTO ticket_handoff_notes (ticket_id, staff_id, note, created_at)
+                        VALUES (?, ?, ?, ?)
+                    """, (ticket_id, staff_id, handoff_note, datetime.now(timezone.utc).isoformat()))
                 db.execute("DELETE FROM ticket_claims WHERE ticket_id = ?", (ticket_id,))
                 db.execute("UPDATE tickets SET status = 'pending' WHERE id = ?", (ticket_id,))
                 answer = {"kind": "system", "text": "工单已回到待受理队列，新的客服接手后会继续处理。",

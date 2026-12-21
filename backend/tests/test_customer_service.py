@@ -250,6 +250,23 @@ def test_aftersales_is_idempotent_and_tracks_claim_and_resolution(api):
     assert len(api.get(PREFIX + "/session", headers=customer).json()["after_sales"]) == 1
 
 
+def test_handoff_notes_follow_the_ticket_and_stay_out_of_the_shared_transcript(tmp_path):
+    store = SupportStore(tmp_path / "support.sqlite")
+    customer = store.create_session("a")
+    first, second = [store.staff_id(store.start_staff()) for _ in range(2)]
+    ticket, other = [store.submit_ticket(customer, uuid4().hex, None, name)["id"] for name in ("物流", "赠品")]
+    for operator, note in [(first, "已查出库记录"), (second, "等待仓库反馈")]:
+        store.act_on_ticket(ticket, operator, "claim")
+        store.act_on_ticket(ticket, operator, "release", handoff_note=note)
+    detail = store.ticket_detail(ticket, first)
+    assert [(item["author"], item["note"]) for item in detail["handoff_notes"]] == [
+        (second[:12], "等待仓库反馈"), (first[:12], "已查出库记录"),
+    ]
+    assert all(item["answer"]["kind"] == "system" for item in detail["messages"])
+    assert "仓库反馈" not in str(detail["messages"])
+    assert store.ticket_detail(other, first)["handoff_notes"] == []
+
+
 def test_releasing_a_ticket_preserves_transcript_and_allows_another_operator(api):
     customer, _ = session(api)
     first, second = staff_session(api), staff_session(api)
