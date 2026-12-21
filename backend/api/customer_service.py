@@ -54,6 +54,7 @@ class AfterSale(BaseModel):
 class StaffAction(BaseModel):
     action: Literal["claim", "reply", "resolve", "release"]
     text: Text | None = None
+    handoff_note: Text | None = None
 
 
 class RuleDraft(BaseModel):
@@ -250,8 +251,11 @@ Staff = Annotated[StaffSession, Depends(get_staff)]
 
 
 @router.get("/staff/tickets")
-def staff_queue(staff: Staff):
-    return staff.store.queue(staff.id)
+def staff_queue(staff: Staff, status: Literal["pending", "in_progress", "resolved"] | None = None,
+                search: Annotated[str, Query(max_length=100)] = "",
+                with_notes: bool = False, after_sales_only: bool = False):
+    return staff.store.queue(staff.id, status=status, search=search, with_notes=with_notes,
+                             after_sales_only=after_sales_only)
 
 
 @router.get("/staff/tickets/{ticket_id}")
@@ -269,8 +273,11 @@ def handle_ticket(ticket_id: UUID, request: StaffAction, staff: Staff):
         raise HTTPException(422, "回复和结单需要填写内容。")
     if not needs_text and request.text is not None:
         raise HTTPException(422, "受理或退回工单无需填写处理说明。")
+    if request.handoff_note is not None and request.action != "release":
+        raise HTTPException(422, "仅退回工单时可以提交内部交接备注。")
     try:
-        staff.store.act_on_ticket(ticket_id.hex, staff.id, request.action, request.text)
+        staff.store.act_on_ticket(ticket_id.hex, staff.id, request.action, request.text,
+                                  handoff_note=request.handoff_note)
         if request.action == "release":
             return {"id": ticket_id.hex, "released": True}
         return staff.store.ticket_detail(ticket_id.hex, staff.id)
