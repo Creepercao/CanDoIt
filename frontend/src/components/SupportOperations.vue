@@ -13,6 +13,19 @@ const tab = ref('tickets')
 const busy = ref(false)
 const error = ref('')
 const queue = ref([])
+const queueSearch = ref('')
+const queueStatus = ref('')
+const notesOnly = ref(false)
+const salesOnly = ref(false)
+const appliedQueueQuery = ref('')
+const queueQuery = computed(() => {
+  const params = new URLSearchParams()
+  if (queueSearch.value.trim()) params.set('search', queueSearch.value.trim())
+  if (queueStatus.value) params.set('status', queueStatus.value)
+  if (notesOnly.value) params.set('with_notes', 'true')
+  if (salesOnly.value) params.set('after_sales_only', 'true')
+  return params.toString()
+})
 const active = ref(null)
 const reply = ref('')
 const handoffDrafts = ref({})
@@ -92,12 +105,31 @@ async function perform(operation) {
   }
 }
 
+async function fetchQueue(query = appliedQueueQuery.value) {
+  queue.value = await request(query ? `/tickets?${query}` : '/tickets')
+  appliedQueueQuery.value = query
+}
+
+function clearQueueFilters() {
+  queueSearch.value = ''
+  queueStatus.value = ''
+  notesOnly.value = false
+  salesOnly.value = false
+  perform(() => fetchQueue(''))
+}
+
 async function reloadQueue() {
-  queue.value = await request('/tickets')
-  if (active.value && queue.value.some(ticket => ticket.id === active.value.id)) {
+  await fetchQueue()
+  if (!active.value) return
+  try {
     active.value = await request(`/tickets/${active.value.id}`)
-  } else {
-    active.value = null
+  } catch (problem) {
+    if (problem.response?.status === 404) {
+      delete handoffDrafts.value[active.value.id]
+      active.value = null
+      reply.value = ''
+    }
+    throw problem
   }
 }
 
@@ -148,7 +180,7 @@ async function ticketAction(action) {
     if (action === 'release' || action === 'resolve') delete handoffDrafts.value[id]
     active.value = action === 'release' ? null : updated
     reply.value = ''
-    queue.value = await request('/tickets')
+    await fetchQueue()
   })
 }
 
@@ -390,7 +422,25 @@ function timeLabel(value) {
       <div v-if="tab === 'tickets'" class="split">
         <section class="panel">
           <header><h2>工单队列</h2><button :disabled="busy" @click="perform(reloadQueue)">刷新工单</button></header>
-          <p v-if="!queue.length" class="hint">暂无待处理工单。</p>
+          <form class="queue-filters" aria-label="筛选工单" @submit.prevent="perform(() => fetchQueue(queueQuery))">
+            <label>搜索工单<input v-model="queueSearch" type="search" maxlength="100"
+              placeholder="诉求、订单号或工单号" :disabled="busy" /></label>
+            <label>受理状态<select v-model="queueStatus" :disabled="busy">
+              <option value="">全部状态</option>
+              <option v-for="(label, value) in statuses" :key="value" :value="value">{{ label }}</option>
+            </select></label>
+            <div class="actions">
+              <label><input v-model="notesOnly" type="checkbox" :disabled="busy" />有交接备注</label>
+              <label><input v-model="salesOnly" type="checkbox" :disabled="busy" />仅售后申请</label>
+            </div>
+            <div class="actions">
+              <button type="submit" :disabled="busy">筛选工单</button>
+              <button v-if="queueQuery || appliedQueueQuery" type="button" :disabled="busy" @click="clearQueueFilters">重置工单筛选</button>
+            </div>
+          </form>
+          <p v-if="queueQuery !== appliedQueueQuery" class="hint">筛选条件尚未应用。</p>
+          <p v-if="!queue.length" class="hint" role="status">{{ appliedQueueQuery ? '没有符合条件的工单。' : '暂无待处理工单。' }}</p>
+          <p v-else class="hint" role="status">显示 {{ queue.length }} 张工单<span v-if="queue.length === 100">，可缩小筛选范围查找更多</span></p>
           <button v-for="ticket in queue" :key="ticket.id" class="queue-row" :aria-pressed="active?.id === ticket.id"
             :disabled="busy" @click="showTicket(ticket)">
             <span class="queue-meta">顾客 {{ ticket.buyer.toUpperCase() }}<span>{{ statuses[ticket.status] }}</span></span>
@@ -403,6 +453,8 @@ function timeLabel(value) {
           <header><h2>交接详情</h2><span v-if="active">{{ statuses[active.status] }}</span></header>
           <p v-if="!active" class="hint">从队列选择一张工单。</p>
           <template v-else>
+            <small>工单号 {{ active.id }}</small>
+            <p v-if="!queue.some(ticket => ticket.id === active.id)" class="hint">当前打开的工单不在列表中。</p>
             <div class="evidence"><strong>顾客诉求</strong><p>{{ active.summary }}</p>
               <p v-if="active.order">{{ active.order.id }} · {{ active.order.product }} · {{ active.order.status }}</p>
               <p v-if="active.checks?.length">待核实：{{ active.checks.join('、') }}</p>
@@ -718,6 +770,9 @@ button:disabled { opacity: .55; cursor: default; }
 .primary, .primary:hover { background: var(--teal); border-color: var(--teal); color: white; }
 .queue-row { display: grid; width: 100%; text-align: left; margin: .45rem 0; color: var(--ink); padding: .6rem; overflow-wrap: anywhere; }
 .queue-meta { justify-content: space-between; font-size: .8rem; color: var(--teal); }
+.queue-filters { display: grid; gap: .5rem; margin-bottom: .65rem; }
+.queue-filters .actions { margin-top: 0; }
+.queue-filters .actions label { display: flex; gap: .3rem; align-items: center; }
 .hint, small, code { color: var(--muted); font-size: .82rem; overflow-wrap: anywhere; }
 .evidence, .score { padding: .65rem .8rem; background: var(--paper); border-left: .2rem solid var(--teal); overflow-wrap: anywhere; }
 .evidence p, .record p { white-space: pre-wrap; overflow-wrap: anywhere; margin-top: .3rem; }
