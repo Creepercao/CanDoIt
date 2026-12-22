@@ -8,6 +8,7 @@ from copy import deepcopy
 from dataclasses import dataclass, replace
 from typing import Awaitable, Callable
 
+from .events import CollaborationEvents
 from .guard import DeliveryGuard, LocalCallError
 from .models import AgentCard, Artifact, Message, Task
 
@@ -89,6 +90,11 @@ class AgentContext:
             sender=self.agent, task_id=task.id, parent_task_id=self.task_id,
             message_id=request.message_id,
         )
+        def finish(phase, **kwargs):
+            self._bus.events.delivery(request, span.span_id, phase,
+                                      duration_ms=round(span.duration * 1000), **kwargs)
+
+        self._bus.events.delivery(request, span.span_id, "requested")
         try:
             reply = await asyncio.wait_for(
                 self._bus.request(request, self.path, span.span_id), min(60, timeout)
@@ -96,12 +102,19 @@ class AgentContext:
         except asyncio.TimeoutError:
             self._bus.guard.audit(request, "timeout")
             chain.finish(span, status="failed", error="timeout")
+            finish("timeout")
             raise
         except asyncio.CancelledError:
             chain.finish(span, status="cancelled")
+            finish("cancelled")
             raise
         except Exception as exc:
             chain.finish(span, status="failed", error=type(exc).__name__)
+            code = exc.code if isinstance(exc, LocalCallError) else ""
+            if code in {"blocked", "approval", "cycle", "depth", "budget", "conflict"}:
+                finish("blocked", reason=code)
+            else:
+                finish("failed")
             raise
         from backend.safety.policy import output_has_error
         failed = output_has_error(reply.artifact.data)
@@ -109,6 +122,7 @@ class AgentContext:
                      error="worker returned error" if failed else "",
                      reply_id=reply.message_id, reply_to=reply.reply_to,
                      artifact=reply.artifact.name, result_keys=sorted(map(str, reply.artifact.data)))
+        finish("failed" if failed else ("delivered" if kind == "send" else "reply"), reply=reply)
         return reply
 
 
@@ -120,6 +134,7 @@ class LocalBus:
                  review: Callable[[Message, dict], dict] | None = None, *,
                  completed: frozenset[str] = frozenset(), guard: DeliveryGuard | None = None):
         self.guard = guard or DeliveryGuard()
+        self.events = CollaborationEvents(run_id)
         self.run_id = run_id
         self.cards = cards
         self.completed = completed
@@ -151,6 +166,7 @@ class LocalBus:
         while not self._queue.empty():
             _, _, _, future = self._queue.get_nowait()
             future.cancel()
+        await self.events.flush()
 
     async def request(self, message: Message, path: tuple[str, ...], span_id="") -> Message:
         if not self._dispatcher or message.run_id != self.run_id:
@@ -189,6 +205,7 @@ class LocalBus:
             future.set_result(job.result())
 
     async def _deliver(self, request, path, span_id):
+        self.events.delivery(request, span_id, "received")
         with self.bind(request.receiver, request.task.id, path, request) as ctx:
             ctx.span_id = span_id
             result = await self._handle(request)
