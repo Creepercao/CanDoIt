@@ -24,6 +24,7 @@ from typing import Any, AsyncGenerator
 from langgraph.types import Command, Interrupt
 
 from backend.agents.checkpoint import checkpointer
+from backend.agents.run_claim import RunClaim, refused_state
 from backend.agents.graph_flow import (
     AgentState,
     compile_graph,
@@ -143,9 +144,12 @@ async def _pump(
                     "risk": value.get("risk", ""),
                     "requested_at": time.time(),
                 })
-                await bus.publish(run_id, "approval_required", value)
-                decision = await store.wait(approval_id, timeout=_approval_timeout())
-                await store.resolve(approval_id)
+                try:
+                    await bus.publish(run_id, "approval_required", value)
+                    decision = await store.wait(approval_id, timeout=_approval_timeout())
+                finally:
+                    await store.resolve(approval_id)
+                    await store.forget(approval_id)
                 if decision is None:
                     # fail-closed: an unanswered approval is a rejection
                     decision = {"approved": False, "decided_by": "timeout"}
@@ -155,13 +159,14 @@ async def _pump(
                         "status": "rejected",
                         "decided_by": "timeout",
                     })
-                await store.forget(approval_id)
                 payload = Command(resume=decision)
 
             snapshot = await graph.aget_state(config)
             final_state = dict(snapshot.values or {})
 
     except asyncio.CancelledError:
+        from backend.agents.graph_flow import _reviewer_for
+        _reviewer_for(state).record("run.cancelled", stage="run", message="运行已取消，停止在途请求")
         await bus.publish(run_id, "error", {"error": "run cancelled"})
         await bus.mark(run_id, "cancelled")
         raise
@@ -171,6 +176,7 @@ async def _pump(
         await bus.mark(run_id, "error", str(exc))
         final_state = dict(initial_state)
         final_state["final_response"] = ""
+        final_state["_run_failed"] = True
     finally:
         from backend.agents.policy_observer import record_observation
         record_observation(run_id, (final_state or state).get("_policy_observation"))
@@ -239,6 +245,14 @@ async def stream_run(
     the contract the SSE layer already expects.
     """
     run_id = initial_state.get("run_id") or ""
+    # Admit one owner before subscribing or changing the original run's event stream.
+    claim = RunClaim(run_id) if run_id else None
+    if claim:
+        previous = await asyncio.to_thread(claim.claim)
+        if previous:
+            final = refused_state(initial_state, previous)
+            yield {"event": "_agent_loop_done", "data": {"state": final, "run_id": run_id}}
+            return
     bus = get_event_bus()
     queue = bus.subscribe_local(run_id)
 
@@ -249,6 +263,7 @@ async def stream_run(
         _pump(initial_state, labels or {}, queue),
         name=f"run:{run_id}",
     )
+    status = "cancelled"
     try:
         while True:
             try:
@@ -259,6 +274,8 @@ async def stream_run(
                 continue
             if item is None:
                 break
+            if item.get("event") == "_agent_loop_done":
+                status = "failed" if item["data"]["state"].get("_run_failed") else "completed"
             yield item
     finally:
         if not task.done():
@@ -272,6 +289,8 @@ async def stream_run(
             if exc is not None:
                 logger.error("Run task failed: %s", exc)
         bus.unsubscribe_local(run_id, queue)
+        if claim:
+            await asyncio.to_thread(claim.finish, status)
 
 
 async def run_graph(initial_state: dict, labels: dict[str, str] | None = None) -> dict:

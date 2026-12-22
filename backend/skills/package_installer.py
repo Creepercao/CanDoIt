@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from langchain_core.messages import HumanMessage
+from backend.safety.meter import invoke_model
 
 from backend.models.provider import create_chat_model
 from backend.skills.base import Skill
@@ -303,7 +304,7 @@ def make_standard_skill_worker(
             )
 
             try:
-                resp = await llm.ainvoke([HumanMessage(content=system_prompt)])
+                resp = await invoke_model(llm, [HumanMessage(content=system_prompt)])
                 content = resp.content if hasattr(resp, "content") else str(resp)
 
                 # ── Save HTML output to disk ──

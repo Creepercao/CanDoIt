@@ -83,13 +83,8 @@ async def checkpointer() -> AsyncIterator[object | None]:
         return
 
     path = checkpoint_path()
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        async with AsyncSqliteSaver.from_conn_string(str(path)) as saver:
-            await saver.setup()
-            yield saver
-    except Exception as exc:  # pragma: no cover - disk/permission problems
-        logger.warning("SQLite checkpointer unavailable (%s); using memory", exc)
-        from langgraph.checkpoint.memory import InMemorySaver
-
-        yield InMemorySaver()
+    # Do not restart a partially executed graph on a different store.
+    path.parent.mkdir(parents=True, exist_ok=True)
+    async with AsyncSqliteSaver.from_conn_string(str(path)) as saver:
+        await saver.setup()
+        yield saver

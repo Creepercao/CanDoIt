@@ -233,6 +233,16 @@ def test_limit_and_budget(replay, monkeypatch):
     assert result["_budget"]["steps"] == 2 and len(io.searches) == 1
 
 
+def test_decision_budget_never_falls_back_to_unmetered_work(replay, monkeypatch):
+    monkeypatch.setattr(Replay, "max_tokens", 100, raising=False)
+    monkeypatch.setenv("AGENT_MAX_TOKENS", "2000")
+    io, result = replay(agents=("research",))
+    assert len(io.calls) == 1 and not io.decisions
+    assert result["_collaboration"]["research"]["stop"] == "budget"
+    assert result["_budget"]["denied_calls"] == 1
+    assert "Token" in coop.gap_notice(result)
+
+
 def test_ppt_delegates_before_planning(replay, monkeypatch, fake_skills):
     from backend.tools import ppt_run_store
 
@@ -251,6 +261,19 @@ def test_ppt_delegates_before_planning(replay, monkeypatch, fake_skills):
     assert len(plans) == 1 and len(io.peers) == 1
     assert set(result["_collaboration"]) == {"research", "ppt_planner"}
     assert result["skill_outputs"]["ppt_assembler"]
+
+
+def test_ppt_denied_budget_never_writes_fallback_plan(replay, monkeypatch, fake_skills):
+    from backend.tools import ppt_run_store
+
+    plans = {}
+    monkeypatch.setattr(ppt_run_store, "save_plan", plans.__setitem__)
+    monkeypatch.setenv("AGENT_MAX_TOKENS", "1")
+    monkeypatch.setattr(fake_skills.get("ppt_planner"), "depends_on", [])
+    io, result = replay(enabled=False, agents=("ppt_planner",))
+    assert result["_task_status"] == {"ppt_planner": "failed"}
+    assert not io.calls and not plans
+    assert result["_budget"]["denied_calls"] == 1 and result["_budget"]["retries"] == 0
 
 
 def test_approval_handoff(replay, monkeypatch):

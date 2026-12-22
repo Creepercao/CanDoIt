@@ -52,6 +52,9 @@ async def run_in_worker(payload: dict) -> dict:
         if event.get("event") == "_agent_loop_done":
             final_state = event["data"].get("state") or final_state
 
+    if final_state.get("_duplicate_run"):
+        # Never mark the owner's stream done or publish a second answer.
+        return {"run_id": run_id, "terminal": "duplicate", "reason": final_state["_stopped_reason"]}
     response = final_state.get("final_response") or ""
 
     # Direct replies already published ``final``/``done`` inside the graph.

@@ -44,6 +44,15 @@ class RunBudget:
     max_retries: int = 12
     max_concurrency: int = 8
     max_model_concurrency: int = 4
+    max_tokens: int = 0
+    max_cost_usd: float = 0.0
+    tokens: int = 0
+    cost_usd: float = 0.0
+    reserved_tokens: int = 0
+    reserved_usd: float = 0.0
+    estimated_calls: int = 0
+    unpriced_calls: int = 0
+    denied_calls: int = 0
     model_limits: dict[str, int] = field(default_factory=dict)
     peak_concurrency: int = 0
     peak_by_model: dict[str, int] = field(default_factory=dict)
@@ -68,6 +77,8 @@ class RunBudget:
             "max_wall_seconds": _env_float("AGENT_MAX_WALL_SECONDS", 1800.0),
             "max_llm_reviews": _env_int("SAFETY_MAX_LLM_REVIEWS", 6),
             "max_retries": _env_int("AGENT_MAX_RETRIES", 12),
+            "max_tokens": _env_int("AGENT_MAX_TOKENS", 0),
+            "max_cost_usd": _env_float("AGENT_MAX_COST_USD", 0),
             "max_concurrency": max(1, _env_int("AGENT_MAX_CONCURRENCY", 8)),
             "max_model_concurrency": max(1, _env_int("AGENT_MAX_MODEL_CONCURRENCY", 4)),
         }
@@ -143,6 +154,10 @@ class RunBudget:
         reasons: list[str] = []
         if self.steps >= self.max_steps:
             reasons.append(f"步骤数达到上限 {self.max_steps}")
+        if self.max_tokens and self.tokens >= self.max_tokens:
+            reasons.append("模型 Token 预算已耗尽")
+        if self.max_cost_usd and self.cost_usd >= self.max_cost_usd:
+            reasons.append("模型费用预算已耗尽")
         if self.waves >= self.max_waves:
             reasons.append(f"执行波次达到上限 {self.max_waves}")
         if self.replans >= self.max_replans:
@@ -154,6 +169,10 @@ class RunBudget:
     def snapshot(self) -> dict:
         return {
             "steps": self.steps,
+            "max_tokens": self.max_tokens, "tokens": self.tokens,
+            "max_cost_usd": self.max_cost_usd, "cost_usd": self.cost_usd,
+            "estimated_calls": self.estimated_calls, "unpriced_calls": self.unpriced_calls,
+            "denied_calls": self.denied_calls,
             "max_concurrency": self.max_concurrency,
             "max_model_concurrency": self.max_model_concurrency,
             "model_limits": dict(self.model_limits),

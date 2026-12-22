@@ -99,22 +99,22 @@ def test_review_and_budget_apply_to_nested_calls(safety_env, fake_skills):
     reviewer.budget.max_steps = 1
     calls = []
 
-    async def code(child):
+    async def analyst(child):
         calls.append(child["_current_task"])
         child["messages"].append("private")
-        return {"code_results": [{"result": "ok"}]}
+        return {"analyst_results": [{"result": "ok"}]}
 
     async def scenario():
-        async with wave_bus(state, {"code": code}, reviewer) as bus:
-            with bus.bind("analyst", "a") as ctx:
+        async with wave_bus(state, {"analyst": analyst}, reviewer) as bus:
+            with bus.bind("research", "a") as ctx:
                 with pytest.raises(LocalCallError, match="approval"):
-                    await ctx.ask("code", "cleanup", data={"command": "rm -rf /"})
+                    await ctx.ask("analyst", "cleanup", data={"evidence": "rm -rf /"})
                 assert not calls and reviewer.budget.steps == 0
-                result = await ctx.delegate("code", {"prompt": "print hello"})
-                assert result.artifact.data["code_results"][0]["result"] == "ok"
-                assert calls[0]["sender"] == "analyst" and not state["messages"]
+                result = await ctx.delegate("analyst", {"prompt": "print hello"})
+                assert result.artifact.data["analyst_results"][0]["result"] == "ok"
+                assert calls[0]["sender"] == "research" and not state["messages"]
                 with pytest.raises(LocalCallError, match="budget"):
-                    await ctx.ask("code", "again")
+                    await ctx.ask("analyst", "again")
                 assert len(calls) == 1
 
     asyncio.run(scenario())

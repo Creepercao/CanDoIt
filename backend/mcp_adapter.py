@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any, AsyncIterator
 
 from langchain_core.messages import HumanMessage
+from backend.safety.meter import invoke_model
 
 from backend.models.provider import create_chat_model
 from backend.skills.base import Skill
@@ -284,7 +285,7 @@ User/task request:
 
 Return only a JSON object. Fill required fields: {required}.
 """
-    resp = await llm.ainvoke([HumanMessage(content=prompt)])
+    resp = await invoke_model(llm, [HumanMessage(content=prompt)])
     content = resp.content if hasattr(resp, "content") else str(resp)
     match = re.search(r"\{.*\}", content, re.DOTALL)
     if match:

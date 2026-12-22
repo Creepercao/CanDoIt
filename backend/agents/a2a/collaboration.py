@@ -13,19 +13,12 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from backend.agents.a2a import LocalCallError, Task
+from backend.agents.a2a.guard import PEERS
 from backend.models.provider import create_chat_model
 from backend.prompts import COLLABORATION_PROMPT
 from backend.safety.injection import wrap_untrusted
 from backend.safety.redact import redact
-
-
-# Only read/analysis peers are callable. Rendering and file writes belong to the DAG.
-PEERS = {
-    "research": ("analyst",),
-    "analyst": ("research",),
-    "chart": ("research", "analyst"),
-    "ppt_planner": ("research", "analyst"),
-}
+from backend.safety.meter import ModelLimit, invoke_model
 
 
 class Action(BaseModel):
@@ -140,8 +133,9 @@ class Collaboration:
         self.issue = redact(issue)[:600]
 
     async def _choose(self, state, evidence):
+        name = state.get("router_model_id") or state.get("chat_model_id") or "deepseek-ai/DeepSeek-V3"
         model = create_chat_model(
-            model_id=state.get("router_model_id") or state.get("chat_model_id") or "deepseek-ai/DeepSeek-V3",
+            model_id=name,
             temperature=0, max_tokens=400, max_retries=0,
         )
         payload = {
@@ -154,9 +148,9 @@ class Collaboration:
         ) + "\n" + wrap_untrusted(
             _render(evidence, 10000), source="branch_evidence",
         )
-        result = await asyncio.wait_for(model.ainvoke([
+        result = await asyncio.wait_for(invoke_model(model, [
             SystemMessage(content=COLLABORATION_PROMPT), HumanMessage(content=prompt),
-        ]), timeout=30)
+        ], model_id=name, max_tokens=400), timeout=30)
         return result
 
     async def _peer(self, action, row, evidence):
@@ -186,6 +180,7 @@ class Collaboration:
         except (LocalCallError, asyncio.TimeoutError) as exc:
             code = exc.code if isinstance(exc, LocalCallError) else "timeout"
             note = {"approval": "需要人工审批", "blocked": "安全审查未通过",
+                    "cycle": "检测到循环等待", "depth": "委派层数达到上限",
                     "budget": "运行预算不足", "timeout": "协作请求超时"}.get(code, "同伴调用失败")
             row["message_id"] = self.ctx.last_request_id
             self._stop(code, f"{note}，未解决：{request}")
@@ -226,6 +221,8 @@ class Collaboration:
                 usage = getattr(response, "usage_metadata", None) or {}
                 row["tokens"] = usage.get("total_tokens")
                 action = _decision(response.content)
+            except ModelLimit as exc:
+                self._stop("budget", str(exc))
             except (ValidationError, TypeError, AttributeError):
                 self._stop("invalid_action", "无法识别协作决策，需主管检查任务。")
             except Exception as exc:

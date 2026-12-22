@@ -50,6 +50,7 @@ from backend.agents.a2a.collaboration import new_session
 from backend.agents.builtin_workers import analyst_worker, chart_worker
 from backend.mq import get_event_bus
 from backend.safety.budget import RunBudget
+from backend.safety.meter import ModelLimit, model_scope
 from backend.safety.reviewer import SafetyReviewer
 
 logger = logging.getLogger("agents.graph")
@@ -137,7 +138,14 @@ def _reviewer_for(state: dict) -> SafetyReviewer:
             except (TypeError, ValueError):
                 pass
 
-    for key in ("model_limits", "peak_by_model", "peak_concurrency", "throttles", "queue_seconds"):
+    budget.started_at -= max(0.0, float(snapshot.get("elapsed_seconds", 0)))
+    # Checkpoint recovery may tighten a limit but must never reset it to unlimited.
+    for key in ("max_tokens", "max_cost_usd"):
+        saved = snapshot.get(key, 0)
+        if saved and (not getattr(budget, key) or saved < getattr(budget, key)):
+            setattr(budget, key, saved)
+    for key in ("model_limits", "peak_by_model", "peak_concurrency", "throttles", "queue_seconds",
+                "tokens", "cost_usd", "denied_calls", "estimated_calls", "unpriced_calls"):
         if key in snapshot:
             setattr(budget, key, snapshot[key])
     reviewer = SafetyReviewer(
@@ -498,7 +506,14 @@ async def _run_one_task(state: dict, task: dict, worker_fn: Callable) -> dict:
             timeout = orch._task_timeout_seconds(agent)
             inputs = orch._state_for_task(dict(state), current)
             call = session.run(inputs, worker_fn) if session else worker_fn(inputs)
-            output = await asyncio.wait_for(call, timeout=timeout)
+            with model_scope(reviewer, task["id"]):
+                output = await asyncio.wait_for(call, timeout=timeout)
+        except ModelLimit as exc:
+            if session:
+                session.stop, session.issue = "budget", str(exc)
+            output = {f"{agent}_results": [{"error": str(exc)}]}
+            chain.finish(attempt_span, status="failed", error=str(exc))
+            break
         except asyncio.CancelledError:
             chain.finish(attempt_span, status="cancelled")
             chain.finish(task_span, status="cancelled", attempts=attempts)

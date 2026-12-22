@@ -89,6 +89,7 @@ class SafetyReviewer:
         self.session_id = session_id
         self.streaming = streaming
         self.budget = budget or RunBudget.from_env()
+        self.delivery_guard = None
         self.model_id = model_id
         self.catalog = catalog if catalog is not None else build_agent_catalog()
         self.decisions: list[PolicyDecision] = []

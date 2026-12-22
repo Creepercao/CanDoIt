@@ -366,6 +366,7 @@ Agent 安全层是编排循环的旁路守卫，不改变 Wave 调度语义：
 |------|------|----------|
 | 本地 A2A V1.0 | 同一进程内按名称发现、请求、回复和委派，复用现有 Worker | `AGENT_LOCAL_A2A` |
 | 自主协作 V2.0 | 由模型按当前分支的证据决定补查、委派、修订、提交或报告缺口 | `AGENT_A2A_AUTONOMY`、`AGENT_A2A_MAX_ROUNDS` |
+| 协作治理 V3.0 | 限制通信和模型开销，处理重复投递、循环等待与中断 | `AGENT_A2A_ROUTES`、`AGENT_MAX_TOKENS`、`AGENT_MAX_COST_USD` |
 | 自我纠错重试 | 产出不可用时重跑任务；瞬时失败（429/5xx/超时/连接）指数退避后原样重试，语义失败（空产出/报错）把原因追加到任务提示词让 agent 自己修 | `AGENT_TASK_MAX_ATTEMPTS`、`AGENT_MAX_RETRIES` |
 | 增量重规划 | 目标确认发现缺口时，让 supervisor 基于「已执行步骤 + 失败原因 + 已产出物 + 缺口」重新规划**剩余**步骤，模型不可用时回退到按缺口补齐 | `AGENT_LLM_REPLAN`、`AGENT_MAX_REPLANS` |
 | 多跳研究 | 检索 → 缺口分析 → 再检索；已搜查询不重复，空轮改为换问法；来源编号并要求 `[n]` 引用 | `AGENT_RESEARCH_MAX_HOPS` |
@@ -389,7 +390,7 @@ Agent 安全层是编排循环的旁路守卫，不改变 Wave 调度语义：
 
 - V1.0 规则模式下，Research 已执行但没有可用文本或结构化数据时，Analyst 可以再请求一次调研。补查跳过旧缓存。
 - 规则模式下，Chart 有调研文本、缺少图表数据，且分析结果为空或全部报错时，它可以委派 Analyst 提取数据。已有可用数据时直接绘图。
-- 直接请求会执行目标 Worker，不会展开它的依赖图。接收方读取调用方所属分支的输入副本和本次请求。只有调用方明确返回的字段才会合并进图状态。队列和等待中的回复不会写入检查点。
+- 直接请求会执行目标 Worker，不会展开它的依赖图。接收方只读取本次请求和 V3.0 允许的输入。只有调用方明确返回的字段才会合并进图状态。队列和等待中的回复不会写入检查点。
 
 在异步 Worker 中可以通过以下方式请求协助。
 
@@ -407,7 +408,7 @@ if ctx and ctx.discover("research"):
 
 | 接口 | 行为 |
 |---|---|
-| `ctx.discover(query)` | 在已启用的 Agent 名称、显示名、描述中查找，省略参数时列出全部 |
+| `ctx.discover(query)` | 在当前允许联系的 Agent 名称、显示名、描述中查找，省略参数时列出允许的同伴 |
 | `await ctx.send(name, text)` | 等待目标处理，返回发出的消息 ID，丢弃业务结果 |
 | `await ctx.ask(name, text, data=payload)` | 返回带有 `reply_to` 和 `artifact.data` 的消息 |
 | `await ctx.delegate(name, {"prompt": text, "data": payload})` | 委派带独立任务 ID 的子任务并等待返回，接收方可从 `ctx.incoming.task.data` 读取参数 |
@@ -426,6 +427,22 @@ if ctx and ctx.discover("research"):
 - 在安全审计中查询 `a2a.collaboration` 可查看任务的决策、消息关联 ID、耗时、模型返回的 Token 用量和停止原因。仍未解决的缺口会附在答复末尾。
 
 设置 `AGENT_A2A_AUTONOMY=0` 保留 V1.0 通信和规则协作。更新配置后重启后端和使用中的 Celery Worker。运行 `python -m pytest backend/tests/test_a2a_collaboration.py -q -s` 可用模拟模型和检索数据进行离线对照。
+
+#### 本地 A2A V3.0 协作治理
+
+**通信权限**覆盖 DAG 中的规则协作和模型自主协作。Research 可联系 Analyst，Analyst 可联系 Research，Chart 与 PPT Planner 可联系二者。其他路由默认拒绝。用 `AGENT_A2A_ROUTES` 收窄范围，例如 `{"analyst":["research"],"chart":["analyst"]}`。配置中省略的发送方没有权限，非法 JSON 禁用全部路由。
+
+子请求只携带任务、运行 ID 和模型选择，消息正文最多 4000 字符。`data` 可带布尔值 `collaboration`，发给 Analyst 时还可带最多 5500 字符的 `evidence` 文本。规则模式下 Analyst 还可读取本分支检索摘要、文本和结构化数据。回复只允许目标结果通道和 `text`。代码、文件写入和 PPT 生成仍走主任务审批。
+
+**运行预算**在同一运行的 DAG Worker、协作决策和同伴之间共享。默认关闭 Token 和美元上限，配置后按输入 UTF-8 字节数、消息开销和最大输出预留额度。并发请求共用预留量，返回后按模型的输入和输出 Token 结算。用量缺失、超时或取消时保留整笔预估。设置美元上限时，`AGENT_MODEL_PRICING` 必须包含匹配模型的 `input`、`output` 价格（美元/百万 Token），缺价会拦截调用。
+
+预算覆盖接入 `invoke_model` 的文本模型请求。主管规划、验证、最终汇总、图片和视频生成、外部搜索及自行调用 SDK 的扩展不在计费范围内。预留值可能高于实际用量，供应商计费口径也可能不同。查看 `_budget` 的 `tokens`、`cost_usd`、`estimated_calls`、`unpriced_calls` 和 `denied_calls` 可核对估算与拦截情况。Worker 模型关闭 SDK 自动重试，由调度器统一控制任务重试，默认最多重试两次。
+
+**重复投递与中断**
+
+- `ctx.ask` 和 `ctx.send` 可传 `request_id`，委派和修订可复用 `Task.id`。ID 在本次运行内应唯一，省略时自动生成。相同 ID 和内容只执行一次，同步等待或复用已审查的回复副本。ID 冲突、循环等待、超过委派层数时拒绝请求。最后一个等待方退出时取消子调用，超时上限为 60 秒。
+- SQLite 模式在检查点数据库的 `run_claims` 表登记运行 ID。正常审批仍沿用图检查点继续执行。驱动收到同一运行 ID 的重复启动请求时拒绝重放，包括无法确定副作用的异常中断。此时先核对审计与已生成文件，再决定是否以新 ID 发起任务。消息回复仅在当前运行的内存中复用。内存模式仅保护当前进程，保留在途记录和最近完成记录，总数超过 1024 时先淘汰已结束记录。
+- 安全审计可查 `a2a.delivery`、`model.budget`、`run.cancelled` 和 `run.replay_blocked`。运行 `python -m pytest backend/tests/test_a2a_governance.py -q` 验证。
 
 **代码执行的隔离边界**（重要）：临时工作目录、环境变量白名单（provider 凭据不会出现在子进程里）、`python -I` 隔离模式、墙钟超时、输出上限，POSIX 上还有 CPU/内存/进程数 rlimit，并且执行前会用注入规则扫描源码。这**不是容器级隔离**；若对模型产出的代码不放心，设 `AGENT_CODE_EXEC=0` 关闭，或把后端整体跑在容器里。
 
@@ -866,6 +883,10 @@ SKILL = Skill(
 | `AGENT_LOCAL_A2A` | 启用进程内 Agent 通信，设为 `0` 关闭 | `1` |
 | `AGENT_A2A_AUTONOMY` | 启用模型自主协作，设为 `0` 使用 V1.0 规则 | `1` |
 | `AGENT_A2A_MAX_ROUNDS` | 每个顶层任务的决策轮次上限，取值 1 到 10 | `5` |
+| `AGENT_A2A_MAX_DEPTH` | 本地委派最大层数，取值 1 到 10 | `3` |
+| `AGENT_A2A_ROUTES` | 允许的发送方到接收方列表，JSON 对象，只能收窄内置权限 | 未设置 |
+| `AGENT_MAX_TOKENS` | 单次运行的 Worker 文本模型 Token 上限，0 关闭 | `0` |
+| `AGENT_MAX_COST_USD` | 单次运行的 Worker 文本模型预估美元上限，0 关闭 | `0` |
 | `AGENT_TASK_MAX_ATTEMPTS` | 单个任务的尝试次数（含首次） | `3` |
 | `AGENT_MAX_RETRIES` | 单次运行允许的总重试次数 | `12` |
 | `AGENT_RETRY_BASE_SECONDS` / `AGENT_RETRY_MAX_SECONDS` | 瞬时失败退避的基数与上限 | `2` / `20` |

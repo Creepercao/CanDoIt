@@ -5,9 +5,11 @@ import asyncio
 from copy import deepcopy
 
 from backend.observability import set_current_agent
+from backend.safety.meter import ModelLimit, model_scope
 from backend.skills.registry import skill_registry
 
 from .bus import LocalBus, LocalCallError
+from .guard import DeliveryGuard
 from .models import AgentCard, Message
 
 
@@ -74,11 +76,25 @@ def wave_bus(state: dict, workers: dict, reviewer, *, inputs=None) -> LocalBus:
                      "parent_task_id": message.parent_task_id, "message_id": message.message_id},
         )
         set_current_agent(agent)
-        child = orch._state_for_task(inputs if inputs is not None else state, task)
+        # Share only the explicit request and the input channel needed by V1 Analyst.
+        # Do not copy the user's conversation, plan, approvals or other branches.
+        source = inputs if inputs is not None else state
+        child = {key: source[key] for key in ("run_id", "chat_model_id", "router_model_id")
+                 if key in source}
+        child.update(tasks=[task], _current_task=task, messages=[], user_request=task["prompt"])
+        if agent == "analyst" and not task["data"].get("collaboration"):
+            child["research_results"] = [
+                {k: row[k] for k in ("synthesis", "raw_text", "structured_data") if k in row}
+                for row in source.get("research_results", []) if isinstance(row, dict)
+            ]
         # Child mutations must not leak into a sibling's state or the next checkpoint.
-        return await asyncio.wait_for(
-            workers[agent](deepcopy(child)), timeout=orch._task_timeout_seconds(agent),
-        )
+        try:
+            with model_scope(reviewer, task["id"]):
+                return await asyncio.wait_for(
+                    workers[agent](deepcopy(child)), timeout=orch._task_timeout_seconds(agent),
+                )
+        except ModelLimit as exc:
+            raise LocalCallError(str(exc), code="budget") from exc
 
     def review(message: Message, result: dict) -> dict:
         task = _task(message)
@@ -87,6 +103,12 @@ def wave_bus(state: dict, workers: dict, reviewer, *, inputs=None) -> LocalBus:
         if not decision.allowed:
             raise LocalCallError(f"Agent response withheld: {message.receiver}", code="blocked")
         cleaned, _ = reviewer.scrub_output(result)
+        key = cards[message.receiver].result_key
+        if set(cleaned) - {key, "text"}:
+            raise LocalCallError("Unexpected response channel", code="blocked")
         return cleaned
 
-    return LocalBus(state.get("run_id", ""), cards, handle, review, completed=completed)
+    if reviewer.delivery_guard is None:
+        reviewer.delivery_guard = DeliveryGuard(reviewer)
+    return LocalBus(state.get("run_id", ""), cards, handle, review,
+                    completed=completed, guard=reviewer.delivery_guard)

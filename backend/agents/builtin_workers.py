@@ -19,6 +19,7 @@ from typing import Any
 from bs4 import BeautifulSoup
 
 from langchain_core.messages import HumanMessage
+from backend.safety.meter import ModelLimit, invoke_model
 
 from backend.agents.a2a import LocalCallError, Task, current_context
 from backend.safety.injection import wrap_untrusted
@@ -496,7 +497,7 @@ async def _research_missing_gaps(
         evidence=(evidence or "")[:6000] or "（尚无内容）",
     )
     try:
-        response = await llm.ainvoke([HumanMessage(content=prompt)])
+        response = await invoke_model(llm, [HumanMessage(content=prompt)])
     except Exception as exc:
         logger.debug(f"Gap analysis skipped: {exc}")
         return {"sufficient": True, "missing": [], "follow_up_queries": []}
@@ -526,7 +527,7 @@ async def _research_alt_queries(
     result, so an unproductive hop broadens the search instead.
     """
     try:
-        response = await llm.ainvoke([HumanMessage(
+        response = await invoke_model(llm, [HumanMessage(
             content=RESEARCH_QUERY_PROMPT.format(text=task))])
     except Exception as exc:
         logger.debug(f"Query broadening skipped: {exc}")
@@ -674,6 +675,8 @@ async def research_worker(state: dict) -> dict:
                             "text": text[:5000],
                             "raw": raw,
                         })
+            except ModelLimit:
+                raise
             except Exception as mcp_err:
                 logger.debug(f"MCP research tools skipped: {mcp_err}")
 
@@ -691,7 +694,7 @@ async def research_worker(state: dict) -> dict:
                      "snippet": hit["text"][:300]}
                     for hit in mcp_hits
                 ], _research_env_int("AGENT_RESEARCH_MAX_SOURCES", 10))
-                synth = await llm.ainvoke([HumanMessage(
+                synth = await invoke_model(llm, [HumanMessage(
                     content=RESEARCH_SYNTHESIS_PROMPT.format(
                         task=prompt_text,
                         sources=_render_catalogue(mcp_sources),
@@ -743,7 +746,7 @@ async def research_worker(state: dict) -> dict:
 
             seed_queries = [prompt_text]
             if not has_tavily and len(prompt_text) > 20:
-                kw_resp = await llm.ainvoke([HumanMessage(
+                kw_resp = await invoke_model(llm, [HumanMessage(
                     content=RESEARCH_QUERY_PROMPT.format(text=prompt_text))])
                 extra = kw_resp.content if hasattr(kw_resp, "content") else str(kw_resp)
                 for line in extra.strip().split("\n"):
@@ -774,7 +777,7 @@ async def research_worker(state: dict) -> dict:
                     state, combined_text,
                     source=f"research:{prompt_text[:60]}",
                 )
-                synth = await llm.ainvoke([HumanMessage(
+                synth = await invoke_model(llm, [HumanMessage(
                     content=RESEARCH_SYNTHESIS_PROMPT.format(
                         task=prompt_text,
                         sources=_render_catalogue(catalogue),
@@ -872,7 +875,7 @@ async def analyst_worker(state: dict) -> dict:
                           "在 y_label 标明统一单位。无法核实时返回 viable=false。\n"
                           + wrap_untrusted(evidence, source="a2a", limit=5400))
             prompt = ANALYST_PROMPT.format(text=source[:6000])
-            resp = await llm.ainvoke([HumanMessage(content=prompt)])
+            resp = await invoke_model(llm, [HumanMessage(content=prompt)])
             content = resp.content if hasattr(resp, "content") else str(resp)
 
             structured = None
@@ -977,7 +980,7 @@ async def image_worker(state: dict) -> dict:
     for task in my_tasks:
         prompt_text = task.get("prompt", "")
         try:
-            enhanced = await llm.ainvoke([HumanMessage(
+            enhanced = await invoke_model(llm, [HumanMessage(
                 content=IMAGE_ENHANCE_PROMPT.format(prompt=prompt_text))])
             enhanced_text = enhanced.content if hasattr(enhanced, "content") else str(enhanced)
             result = await generate_image(prompt=enhanced_text.strip(), model_id=image_model)
@@ -1086,7 +1089,7 @@ async def _verify_generated_code(state: dict, llm: Any, task_prompt: str, code: 
 
         # Feed the failure back so the model repairs its own program.
         try:
-            fix = await llm.ainvoke([HumanMessage(content=CODE_FIX_PROMPT.format(
+            fix = await invoke_model(llm, [HumanMessage(content=CODE_FIX_PROMPT.format(
                 task=task_prompt[:400],
                 code=current[:6000],
                 error=(result.stderr or result.stdout)[-2500:],
@@ -1150,7 +1153,7 @@ async def code_worker(state: dict) -> dict:
     for task in my_tasks:
         prompt_text = task.get("prompt", "")
         try:
-            resp = await llm.ainvoke([HumanMessage(
+            resp = await invoke_model(llm, [HumanMessage(
                 content=CODE_WORKER_PROMPT.format(prompt=prompt_text))])
             content = resp.content if hasattr(resp, "content") else str(resp)
         except Exception as e:
@@ -1224,13 +1227,15 @@ async def ppt_planner_worker(state: dict) -> dict:
 """
     try:
         resp = await asyncio.wait_for(
-            llm.ainvoke([HumanMessage(content=planner_prompt)]),
+            invoke_model(llm, [HumanMessage(content=planner_prompt)]),
             timeout=180,
         )
         content = resp.content if hasattr(resp, "content") else str(resp)
         data = _json_from_text(content)
         if not isinstance(data, dict):
             raise ValueError("planner returned non-JSON")
+    except ModelLimit:
+        raise
     except Exception as e:
         logger.warning(f"PPT planner fallback: {e}")
         data = {
@@ -1343,7 +1348,7 @@ async def ppt_slide_worker(state: dict) -> dict:
         try:
             async with _SLIDE_LLM_SEM:
                 resp = await asyncio.wait_for(
-                    llm.ainvoke([HumanMessage(content=prompt)]),
+                    invoke_model(llm, [HumanMessage(content=prompt)]),
                     timeout=150,
                 )
             html = _first_html_fragment(resp.content if hasattr(resp, "content") else str(resp))
@@ -1351,6 +1356,8 @@ async def ppt_slide_worker(state: dict) -> dict:
                 raise ValueError("missing section")
             # Strip inline styles that would conflict with deck navigation CSS
             html = _sanitize_slide_html(html)
+        except ModelLimit:
+            raise
         except Exception as e:
             logger.warning(f"PPT slide {idx} fallback: {e}")
             status = "fallback"

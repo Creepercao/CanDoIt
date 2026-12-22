@@ -11,6 +11,7 @@ from __future__ import annotations
 import logging
 
 from langchain_core.messages import HumanMessage
+from backend.safety.meter import invoke_model
 
 from backend.skills.base import Skill
 from backend.models.provider import create_chat_model
@@ -58,7 +59,7 @@ async def translator_worker(state: dict) -> dict:
         target_lang = task.get("prompt", "Chinese")
         combined = "\n\n".join(texts)[:8000]
         try:
-            resp = await llm.ainvoke([HumanMessage(content=(
+            resp = await invoke_model(llm, [HumanMessage(content=(
                 f"Translate the following text to {target_lang}. "
                 f"Preserve markdown formatting, links, image syntax ![](url), "
                 f"and data tables exactly as they are. "

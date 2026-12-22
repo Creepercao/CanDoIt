@@ -30,6 +30,11 @@ def create_chat_model(
     if provider_config is None:
         provider_config = get_provider_by_type("llm")
 
+    # Worker retries are already counted and limited by the DAG scheduler.
+    from backend.safety.meter import in_model_scope
+    if in_model_scope():
+        client_options["max_retries"] = 0
+
     return ChatOpenAI(
         model=model_id,
         temperature=temperature,

@@ -238,6 +238,7 @@ class ResearchCache:
             import re
 
             from langchain_core.messages import HumanMessage
+            from backend.safety.meter import invoke_model
 
             from backend.models.provider import create_chat_model
 
@@ -246,7 +247,7 @@ class ResearchCache:
                 temperature=0.0, max_tokens=200,
             )
             response = await asyncio.wait_for(
-                llm.ainvoke([HumanMessage(content=CACHE_EQUIVALENCE_PROMPT.format(
+                invoke_model(llm, [HumanMessage(content=CACHE_EQUIVALENCE_PROMPT.format(
                     a=query[:400], b=candidate[:400]))]),
                 timeout=20.0,
             )

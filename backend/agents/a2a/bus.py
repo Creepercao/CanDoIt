@@ -5,18 +5,11 @@ import asyncio
 from contextlib import contextmanager
 from contextvars import ContextVar
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Awaitable, Callable
 
+from .guard import DeliveryGuard, LocalCallError
 from .models import AgentCard, Artifact, Message, Task
-
-
-class LocalCallError(RuntimeError):
-    """A peer was unavailable, rejected the request or could not complete it."""
-
-    def __init__(self, message, *, code="unavailable"):
-        super().__init__(message)
-        self.code = code
 
 
 _current: ContextVar[AgentContext | None] = ContextVar("local_agent", default=None)
@@ -45,20 +38,21 @@ class AgentContext:
         term = query.casefold()
         return [
             card for card in self._bus.cards.values()
-            if term in f"{card.name} {card.display_name} {card.description}".casefold()
+            if (self._bus.guard.routes is None or card.name in self._bus.guard.routes.get(self.agent, ()))
+            and term in f"{card.name} {card.display_name} {card.description}".casefold()
         ]
 
-    async def send(self, receiver: str, content: str, *, data=None, timeout=60) -> str:
+    async def send(self, receiver: str, content: str, *, data=None, timeout=60, request_id=None) -> str:
         """Wait for delivery and handling, discard the response and return the sent id."""
-        response = await self._call(receiver, "send", Task(content, data or {}), timeout)
+        response = await self._call(receiver, "send", Task(content, data or {}), timeout, request_id)
         return response.reply_to
 
-    async def ask(self, receiver: str, content: str, *, data=None, timeout=60) -> Message:
-        return await self._call(receiver, "ask", Task(content, data or {}), timeout)
+    async def ask(self, receiver: str, content: str, *, data=None, timeout=60, request_id=None) -> Message:
+        return await self._call(receiver, "ask", Task(content, data or {}), timeout, request_id)
 
     async def delegate(self, receiver: str, task: Task | dict, *, timeout=60) -> Message:
         if isinstance(task, dict):
-            task = Task(task["prompt"], task.get("data", {}))
+            task = Task(**{k: task[k] for k in ("prompt", "data", "id") if k in task})
         return await self._call(receiver, "delegate", task, timeout)
 
     async def request_revision(self, receiver: str, task: Task, *, timeout=60) -> Message:
@@ -73,13 +67,16 @@ class AgentContext:
         self._response = result if isinstance(result, dict) else {"text": result}
         return self._response
 
-    async def _call(self, receiver, kind, task, timeout) -> Message:
-        if receiver in self.path:
-            raise LocalCallError(f"Circular agent request: {self.path + (receiver,)}")
+    async def _call(self, receiver, kind, task, timeout, request_id=None) -> Message:
         if receiver not in self._bus.cards:
             raise LocalCallError(f"Unknown or disabled agent: {receiver}")
+        if request_id is not None:
+            task = replace(task, id=request_id)
+        if not isinstance(task.id, str) or not task.id.strip() or len(task.id) > 128:
+            raise LocalCallError("Invalid request ID", code="invalid_id")
         request = Message(
             self._bus.run_id, self.agent, receiver, self.task_id, deepcopy(task), kind,
+            message_id=f"request:{task.id}",
         )
         self.last_request_id = request.message_id
         from backend.observability import current_trace
@@ -93,7 +90,13 @@ class AgentContext:
             message_id=request.message_id,
         )
         try:
-            reply = await asyncio.wait_for(self._bus.request(request, self.path, span.span_id), timeout)
+            reply = await asyncio.wait_for(
+                self._bus.request(request, self.path, span.span_id), min(60, timeout)
+            )
+        except asyncio.TimeoutError:
+            self._bus.guard.audit(request, "timeout")
+            chain.finish(span, status="failed", error="timeout")
+            raise
         except asyncio.CancelledError:
             chain.finish(span, status="cancelled")
             raise
@@ -115,7 +118,8 @@ class LocalBus:
     def __init__(self, run_id: str, cards: dict[str, AgentCard],
                  handle: Callable[[Message], Awaitable[dict | None]],
                  review: Callable[[Message, dict], dict] | None = None, *,
-                 completed: frozenset[str] = frozenset()):
+                 completed: frozenset[str] = frozenset(), guard: DeliveryGuard | None = None):
+        self.guard = guard or DeliveryGuard()
         self.run_id = run_id
         self.cards = cards
         self.completed = completed
@@ -151,7 +155,14 @@ class LocalBus:
     async def request(self, message: Message, path: tuple[str, ...], span_id="") -> Message:
         if not self._dispatcher or message.run_id != self.run_id:
             raise LocalCallError("Inactive or mismatched run")
-        # Each caller owns its reply channel; concurrent calls can finish out of order.
+        if message.receiver not in self.cards:
+            raise LocalCallError("Unknown or disabled agent")
+        request = deepcopy(message)
+        return await self.guard.dispatch(
+            request, path, lambda: self._enqueue(request, path, span_id),
+        )
+
+    async def _enqueue(self, message, path, span_id):
         future = asyncio.get_running_loop().create_future()
         self._queue.put_nowait((message, path, span_id, future))
         return await future
