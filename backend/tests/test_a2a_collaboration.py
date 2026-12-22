@@ -116,6 +116,7 @@ def replay(monkeypatch, fake_skills, safety_env):
                 result = asyncio.run(graph_flow.compile_graph().ainvoke(state))
             io.elapsed = time.monotonic() - start
             io.peers = trace.chain.find("a2a")
+            io.events = trace.extra.get("collaboration_events", [])
             json.dumps(result)
             return io, result
         finally:
@@ -151,6 +152,11 @@ def test_compare(replay, case, tokenizer):
             assert exact == (case == "complete")
             continue
         records = result["_collaboration"]
+        decisions = [e for e in io.events if e["phase"] == "round"]
+        assert len(decisions) == sum(len(r["rounds"]) for r in records.values())
+        assert all(e["tokens"] == 23 for e in decisions)
+        assert {e["span_id"] for e in io.events if e["phase"] == "requested"} == {
+            s.span_id for s in io.peers}
         assert records["research"]["stop"] == "submitted"
         if case == "complete":
             assert exact and not io.peers and len(io.searches) == 1

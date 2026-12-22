@@ -1,4 +1,5 @@
 import asyncio
+import json
 
 import pytest
 
@@ -87,4 +88,27 @@ def test_retries_conflicts_and_timeout_match_spans(stream):
             assert event["span_id"] == span.span_id
             assert event["duration_ms"] == round(span.duration * 1000)
             assert event["parent_task_id"] == "root"
+    asyncio.run(run())
+
+
+def test_chat_forwards_collaboration(monkeypatch):
+    from backend.api import chat
+
+    data = {"run_id": "r", "phase": "round", "tokens": 23}
+
+    async def scripted(*args):
+        yield {"event": "a2a", "data": data}
+
+    monkeypatch.setattr(chat, "run_agent_loop_stream", scripted)
+
+    async def run():
+        with track_run("r") as trace:
+            frames = chat._stream_chat_inner(chat.ChatRequest(message="hi"), {"run_id": "r"}, trace)
+            try:
+                await anext(frames)
+                frame = await anext(frames)
+                assert "event: a2a" in frame
+                assert json.loads(frame.split("data:", 1)[1]) == data
+            finally:
+                await frames.aclose()
     asyncio.run(run())

@@ -31,6 +31,9 @@ class AgentContext:
     span_id: str = ""
     last_request_id: str = ""
 
+    def record_decision(self, row: dict) -> None:
+        self._bus.events.decision(self.agent, self.task_id, row)
+
     def has_completed(self, agent: str) -> bool:
         """Whether this branch has a finished upstream task for an agent."""
         return agent in self._bus.completed

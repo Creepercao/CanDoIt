@@ -245,6 +245,7 @@ class Collaboration:
                     await self._peer(action, row, evidence)
             row["duration_ms"] = round((time.monotonic() - start) * 1000)
             self.rounds.append(row)
+            self.ctx.record_decision(row)
             if self.stop:
                 return
         self._stop("round_limit", "协作轮次耗尽，尚未确认：" + self.rounds[-1].get("request", "任务结果"))

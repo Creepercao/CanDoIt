@@ -402,8 +402,8 @@ async def _stream_chat_inner(req: ChatRequest, state: dict,
                 yield ": heartbeat\n\n"  # SSE comment, keeps connection alive
                 continue
 
-            elif ev_type == "phase":
-                yield _sse("phase", data)
+            elif ev_type in ("phase", "a2a"):
+                yield _sse(ev_type, data)
 
             elif ev_type == "plan":
                 yield _sse("plan", data)
