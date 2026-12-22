@@ -1,6 +1,7 @@
 <script setup>
 import { ref, computed, onMounted } from 'vue'
 import { useChatStore } from '../stores/chat.js'
+import CollaborationTimeline from './CollaborationTimeline.vue'
 import {
   fetchRuns, fetchRun, fetchRunStats, fetchRunPricing, deleteRun, fetchRunChain,
 } from '../api/index.js'
@@ -223,6 +224,8 @@ onMounted(refresh)
           <div v-if="expanded[run.run_id]" class="border-t border-gray-700/40 px-3 py-3 space-y-3 bg-surface-900">
             <div v-if="!details[run.run_id]" class="text-xs text-gray-500">加载中…</div>
             <template v-else>
+              <CollaborationTimeline replay :events="details[run.run_id].collaboration_events || []"
+                :truncated="details[run.run_id].collaboration_truncated" />
               <div v-if="details[run.run_id].verification?.summary" class="text-[11px] text-gray-400">
                 {{ details[run.run_id].verification.summary }}
               </div>

@@ -1,14 +1,42 @@
 <script setup>
-import { computed, ref } from 'vue'
+import { computed, onUnmounted, ref, watch } from 'vue'
 import { selectEvents, summarize } from '../utils/collaboration.js'
 
 const props = defineProps({
   events: { type: Array, default: () => [] },
+  replay: Boolean,
+  truncated: Boolean,
 })
 const task = ref('')
 const tasks = computed(() => [...new Set(props.events.flatMap(e => [e.parent_task_id, e.task_id]).filter(Boolean))])
-const visible = computed(() => selectEvents(props.events, task.value))
+const filtered = computed(() => selectEvents(props.events, task.value))
+const position = ref(null)
+const playing = ref(false)
+const count = computed(() => filtered.value.length)
+const cursor = computed(() => position.value ?? count.value)
+const visible = computed(() => filtered.value.slice(0, cursor.value))
 const stats = computed(() => summarize(visible.value))
+let timer
+function seek(index) {
+  clearInterval(timer)
+  playing.value = false
+  position.value = index == null ? null : Math.max(0, Math.min(count.value, index))
+}
+function play() {
+  if (playing.value) return seek(cursor.value)
+  if (cursor.value === count.value) position.value = 0
+  playing.value = true
+  timer = setInterval(() => {
+    if (cursor.value + 1 >= count.value) seek(null)
+    else position.value = cursor.value + 1
+  }, 750)
+}
+watch(task, () => seek(null))
+watch(() => props.events[0]?.run_id, () => {
+  task.value = ''
+  seek(null)
+})
+onUnmounted(() => clearInterval(timer))
 const kinds = { ask: '补查', revision: '修订', delegate: '委派', send: '通知', decision: '协作决策' }
 const phases = {
   requested: '发起', received: '接收', reply: '已回复', delivered: '已送达',
@@ -26,12 +54,22 @@ function time(ms) {
 <template>
   <section v-if="events.length" class="rounded-lg border border-sky-400/20 p-3 space-y-3 text-xs text-gray-300">
     <div class="flex items-center justify-between gap-2 flex-wrap">
-      <h4 class="font-medium text-sky-200">协作时间线</h4>
+      <h4 class="font-medium text-sky-200">{{ replay ? '协作回放' : '协作时间线' }}</h4>
       <select v-model="task" aria-label="筛选协作任务"
         class="bg-surface-900 border border-gray-700 rounded px-2 py-1 min-w-0 max-w-full sm:max-w-[60%]">
         <option value="">全部任务</option>
         <option v-for="id in tasks" :key="id" :value="id">{{ id }}</option>
       </select>
+    </div>
+    <p v-if="truncated" class="text-amber-300">历史记录已截断，统计仅覆盖保留的事件。</p>
+    <div v-if="replay" class="controls flex items-center gap-2 flex-wrap">
+      <button type="button" @click="play">{{ playing ? '暂停' : '播放' }}</button>
+      <button type="button" :disabled="!cursor" @click="seek(cursor - 1)">上一步</button>
+      <input type="range" class="min-w-16 w-24 flex-1 accent-sky-400" :value="cursor"
+        min="0" :max="count" aria-label="协作回放进度" @input="seek(Number($event.target.value))" />
+      <button type="button" :disabled="cursor >= count" @click="seek(cursor + 1)">下一步</button>
+      <button type="button" @click="seek(null)">末尾</button>
+      <output class="tabular-nums">{{ cursor }} / {{ count }}</output>
     </div>
     <dl class="grid grid-cols-2 sm:grid-cols-3 gap-2 text-[11px] tabular-nums">
       <div><dt>消息 / 请求</dt><dd>{{ stats.messages }} / {{ stats.requests }}</dd></div>
@@ -82,6 +120,9 @@ function time(ms) {
 </template>
 
 <style scoped>
+.controls button { padding: 3px 6px; border-radius: 4px; background: rgb(148 163 184 / 12%); }
+.controls button:disabled { opacity: 0.4; }
+.controls button:enabled:hover { color: #bae6fd; }
 dt { color: #9ca3af; }
 dd { color: #e5e7eb; font-weight: 500; }
 .node { max-width: 36%; overflow-wrap: anywhere; border-radius: 4px; padding: 3px 6px;
