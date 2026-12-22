@@ -1,4 +1,5 @@
 import { defineStore } from 'pinia'
+import { acceptEvent } from '../utils/collaboration.js'
 import { ref, computed, watch } from 'vue'
 import {
   fetchChatModels, fetchImageModels, fetchVideoModels,
@@ -684,6 +685,7 @@ export const useChatStore = defineStore('chat', () => {
     let finalRunId = ''
     let finalUsage = null
     let finalMemory = null
+    const collaborationIds = new Set()
 
     // Create abort controller for stop button
     abortController = new AbortController()
@@ -701,6 +703,9 @@ export const useChatStore = defineStore('chat', () => {
         abortSignal: abortController.signal,
         onEvent: (eventType, data) => {
           switch (eventType) {
+            case 'a2a':
+              if (acceptEvent(collaborationIds, data)) addThinkStep({ type: 'a2a', event: data })
+              break
             case 'phase':
               addThinkStep({ type: 'phase', phase: data.phase, message: data.message })
               break
