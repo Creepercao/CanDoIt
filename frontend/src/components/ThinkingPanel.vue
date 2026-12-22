@@ -1,6 +1,7 @@
 <script setup>
 import { ref, computed, watch } from 'vue'
 import { useChatStore } from '../stores/chat.js'
+import CollaborationTimeline from './CollaborationTimeline.vue'
 
 const props = defineProps({
   steps: { type: Array, default: () => [] },
@@ -31,6 +32,7 @@ function toggle() {
 
 const planStep = computed(() => props.steps.findLast(s => s.type === 'plan'))
 const phaseSteps = computed(() => props.steps.filter(s => s.type === 'phase'))
+const collaboration = computed(() => props.steps.filter(s => s.type === 'a2a').map(s => s.event))
 const agentSteps = computed(() => props.steps.filter(s => s.type === 'agent_start' || s.type === 'agent_done'))
 const activeAgents = computed(() => agentSteps.value.filter(s => s.type === 'agent_start' && !s.done))
 const doneAgents = computed(() => agentSteps.value.filter(s => s.done || s.type === 'agent_done'))
@@ -207,6 +209,7 @@ async function reject(item) {
       </button>
 
       <div class="p-3 space-y-3">
+        <CollaborationTimeline :events="collaboration" />
         <!-- ── Pending approvals (human-in-the-loop) ── -->
         <div
           v-if="pendingApprovals.length"
