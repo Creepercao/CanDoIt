@@ -40,12 +40,27 @@ async def run_in_worker(payload: dict) -> dict:
     try:
         with track_run(run_id, session_id=payload.get("session_id", ""),
                        request=payload.get("user_request", "")) as trace:
-            result = await _drive(payload, bus, run_id, trace)
+            if await bus.cancel_requested(run_id):
+                if await bus.status(run_id) in {"done", "error", "cancelled"}:
+                    result = {"run_id": run_id, "terminal": "duplicate"}
+                    return result
+                raise asyncio.CancelledError
+            job = asyncio.create_task(_drive(payload, bus, run_id, trace))
+            watcher = asyncio.create_task(_watch_cancel(job, bus, run_id))
+            try:
+                result = await job
+            finally:
+                watcher.cancel()
+                await asyncio.gather(watcher, return_exceptions=True)
         return result
     except asyncio.CancelledError:
         if trace:
             trace.note(status="cancelled")
-        await bus.mark(run_id, "cancelled")
+        if await bus.status(run_id) != "cancelled":
+            await bus.publish(run_id, "error", {"error": "run cancelled"})
+            await bus.mark(run_id, "cancelled")
+        if await bus.cancel_requested(run_id):
+            return {"run_id": run_id, "terminal": "cancelled"}
         raise
     except Exception as exc:
         logger.exception("Async run failed")
@@ -60,6 +75,17 @@ async def run_in_worker(payload: dict) -> dict:
                 save_run(trace.to_dict())
             except Exception:
                 logger.warning("Could not save run %s", run_id)
+
+
+async def _watch_cancel(job, bus, run_id):
+    while not job.done():
+        await asyncio.sleep(0.5)
+        try:
+            if await bus.cancel_requested(run_id):
+                job.cancel()
+                return
+        except Exception:
+            logger.warning("Cancellation check unavailable for %s", run_id)
 
 
 async def _drive(payload, bus, run_id, trace):

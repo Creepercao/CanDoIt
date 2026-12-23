@@ -83,6 +83,7 @@ async def create_run(req: AsyncRunRequest):
         raise HTTPException(status_code=500, detail="run id allocation failed")
 
     bus = get_event_bus()
+    cancel_token = await bus.enable_cancel(run_id)
     await bus.mark(run_id, "running")
 
     task_id = await dispatch_run(run_id, state)
@@ -98,7 +99,17 @@ async def create_run(req: AsyncRunRequest):
         task.add_done_callback(_BACKGROUND_TASKS.discard)
         logger.info("Run %s started inline", run_id)
 
-    return {"run_id": run_id, "task_id": task_id, "mode": "celery" if task_id else "inline"}
+    return {"run_id": run_id, "task_id": task_id, "cancel_token": cancel_token,
+            "mode": "celery" if task_id else "inline"}
+
+
+@router.post("/runs/{run_id}/cancel")
+async def cancel_run(run_id: str, x_cancel_token: str = Header(default="")):
+    bus = get_event_bus()
+    if not await bus.request_cancel(run_id, x_cancel_token):
+        raise HTTPException(status_code=403, detail="Invalid cancellation token")
+    status = await bus.status(run_id)
+    return {"run_id": run_id, "status": "cancelling" if status == "running" else status}
 
 
 async def _run_inline(run_id: str, state: dict) -> None:

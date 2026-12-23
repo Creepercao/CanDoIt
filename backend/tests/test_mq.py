@@ -260,6 +260,36 @@ def test_run_status_endpoint(client):
         bus_mod._bus = original
 
 
+def test_cancellation_token_and_worker(client, monkeypatch):
+    from backend.mq import worker
+    from backend.observability import get_run
+
+    bus = RunEventBus()
+    monkeypatch.setattr("backend.mq.bus._bus", bus)
+    token = _run(bus.enable_cancel("queued"))
+    assert client.post("/api/runs/queued/cancel").status_code == 403
+    assert not _run(bus.cancel_requested("queued"))
+    response = client.post("/api/runs/queued/cancel", headers={"X-Cancel-Token": token})
+    assert response.json()["status"] == "cancelling"
+    assert _run(worker.run_in_worker({"run_id": "queued"}))["terminal"] == "cancelled"
+    assert token not in str(get_run("queued"))
+
+    async def slow(*args):
+        await asyncio.sleep(15)
+
+    async def run():
+        monkeypatch.setattr(worker, "_drive", slow)
+        key = await bus.enable_cancel("active")
+        job = asyncio.create_task(worker.run_in_worker({"run_id": "active"}))
+        await asyncio.sleep(0.01)
+        assert not await bus.request_cancel("active", token)
+        assert await bus.request_cancel("active", key)
+        assert (await asyncio.wait_for(job, 3))["terminal"] == "cancelled"
+        assert await bus.status("active") == "cancelled"
+        assert get_run("active")["status"] == "cancelled"
+    _run(run())
+
+
 def test_run_events_endpoint_replays_and_stops(client):
     bus = RunEventBus(redis_url="")
     import backend.mq.bus as bus_mod

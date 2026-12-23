@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import secrets
 import os
 import time
 from typing import Any, AsyncGenerator
@@ -53,13 +54,15 @@ def _status_key(run_id: str) -> str:
 class _MemoryRun:
     """Per-run in-memory stream used when Redis is unavailable."""
 
-    __slots__ = ("events", "status", "error", "wakeup")
+    __slots__ = ("events", "status", "error", "wakeup", "cancel_token", "cancelled")
 
     def __init__(self) -> None:
         self.events: list[dict[str, Any]] = []
         self.status: str = "running"
         self.error: str = ""
         self.wakeup = asyncio.Event()
+        self.cancel_token = ""
+        self.cancelled = False
 
 
 class RunEventBus:
@@ -208,6 +211,35 @@ class RunEventBus:
 
         run = self._memory.get(run_id)
         return run.status if run else "unknown"
+
+    async def enable_cancel(self, run_id: str) -> str:
+        """Only the submitter receives the token. Keep it out of replay and traces."""
+        token = secrets.token_urlsafe(32)
+        if self._redis is not None:
+            await self._redis.setex(f"run:control:{run_id}", max(RUN_TTL_SECONDS, 7200), token)
+        else:
+            self._mem(run_id).cancel_token = token
+        return token
+
+    async def request_cancel(self, run_id: str, token: str) -> bool:
+        run = self._memory.get(run_id)
+        if self._redis is not None:
+            expected = await self._redis.get(f"run:control:{run_id}")
+        else:
+            expected = run.cancel_token if run else ""
+        if not expected or not token.isascii() or not secrets.compare_digest(expected, token):
+            return False
+        if self._redis is not None:
+            await self._redis.setex(f"run:cancel:{run_id}", max(RUN_TTL_SECONDS, 7200), "1")
+        else:
+            run.cancelled = True
+        return True
+
+    async def cancel_requested(self, run_id: str) -> bool:
+        if self._redis is not None:
+            return bool(await self._redis.exists(f"run:cancel:{run_id}"))
+        run = self._memory.get(run_id)
+        return bool(run and run.cancelled)
 
     async def latest_id(self, run_id: str) -> str:
         """Id of the newest event, or ``""`` when the run has none."""
@@ -386,7 +418,8 @@ class RunEventBus:
         """Drop a run's events and status (used by tests and deletes)."""
         if self._redis is not None:
             try:
-                await self._redis.delete(_events_key(run_id), _status_key(run_id))
+                await self._redis.delete(_events_key(run_id), _status_key(run_id),
+                                         f"run:control:{run_id}", f"run:cancel:{run_id}")
                 return
             except Exception as exc:
                 logger.warning("Event bus forget failed, using memory: %s", exc)
