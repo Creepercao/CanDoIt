@@ -1,0 +1,103 @@
+// Only a complete SSE frame advances the cursor. Discard a torn tail on EOF.
+export async function* readRunFrames(body, onChunk) {
+  const reader = body.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ''
+  try {
+    while (true) {
+      const { value, done } = await reader.read()
+      if (done) return
+      onChunk?.()
+      buffer += decoder.decode(value, { stream: true })
+      const frames = buffer.split(/\r?\n\r?\n/)
+      buffer = frames.pop()
+      for (const frame of frames) {
+        const lines = frame.split(/\r?\n/)
+        const data = lines.filter(s => s.startsWith('data:')).map(s => s.slice(5).trimStart())
+        if (!data.length) continue
+        const id = lines.find(s => s.startsWith('id:'))?.slice(3).trim()
+        const event = lines.find(s => s.startsWith('event:'))?.slice(6).trim()
+        if (!event || !/^\d+-\d+$/.test(id)) throw new Error('运行事件缺少有效编号或类型')
+        yield { id, event, data: JSON.parse(data.join('\n')) }
+      }
+    }
+  } finally {
+    await reader.cancel().catch(() => {})
+    reader.releaseLock()
+  }
+}
+
+function newer(id, cursor) {
+  if (!cursor) return true
+  const [a, b] = id.split('-').map(BigInt)
+  const [x, y] = cursor.split('-').map(BigInt)
+  return a > x || (a === x && b > y)
+}
+
+function wait(ms, signal) {
+  return new Promise((resolve, reject) => {
+    signal?.throwIfAborted()
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', abort)
+      resolve()
+    }, ms)
+    function abort() {
+      clearTimeout(timer)
+      reject(signal.reason)
+    }
+    signal?.addEventListener('abort', abort, { once: true })
+  })
+}
+
+export async function followRun(runId, onEvent, { signal, request = fetch, delay = wait } = {}) {
+  const url = '/api/runs/' + encodeURIComponent(runId) + '/events'
+  let cursor = ''
+  let retries = 0
+  let receivedFinal = false
+  while (true) {
+    signal?.throwIfAborted()
+    const headers = { Accept: 'text/event-stream' }
+    if (cursor) headers['Last-Event-ID'] = cursor
+    const connection = new AbortController()
+    const abort = () => connection.abort()
+    signal?.addEventListener('abort', abort, { once: true })
+    let timer
+    function resetTimeout() {
+      clearTimeout(timer)
+      timer = setTimeout(abort, 45000)
+    }
+    resetTimeout()
+    let retryable = true
+    try {
+      const response = await request(url, { headers, signal: connection.signal, cache: 'no-store' })
+      if (!response.ok) {
+        retryable = response.status >= 500 || [408, 429].includes(response.status)
+        throw new Error(response.status === 404 ? '运行不存在或已过期' : '连接运行失败 ' + response.status)
+      }
+      for await (const frame of readRunFrames(response.body, resetTimeout)) {
+        if (!newer(frame.id, cursor)) continue
+        retryable = false
+        onEvent(frame.event, frame.data)
+        cursor = frame.id
+        retries = 0
+        if (frame.event === 'error') return
+        if (frame.event === 'final') receivedFinal = true
+        if (frame.event === 'done') {
+          if (!receivedFinal) throw new Error('运行已结束，但未收到最终结果')
+          return
+        }
+        retryable = true
+      }
+    } catch (error) {
+      signal?.throwIfAborted()
+      if (!retryable) throw error
+    } finally {
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', abort)
+    }
+    if (receivedFinal) return
+    if (retries >= 5) throw new Error('连接中断，任务可能仍在运行。运行编号 ' + runId)
+    onEvent('reconnecting', { attempt: ++retries, run_id: runId })
+    await delay(500 * 2 ** (retries - 1), signal)
+  }
+}
