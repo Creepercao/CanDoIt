@@ -1,4 +1,5 @@
 import axios from 'axios'
+import { startChatRun } from './runStream.js'
 
 const api = axios.create({
   baseURL: '/api',
@@ -130,21 +131,14 @@ export async function sendMessage({
 }
 
 async function streamChat({ message, chatModelId, imageModelId, videoModelId, sessionId, history, onEvent, abortSignal }) {
-  const response = await fetch('/api/chat', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      message,
-      chat_model_id: chatModelId,
-      image_model_id: imageModelId,
-      video_model_id: videoModelId,
-      session_id: sessionId || '',
-      history: history || [],
-      stream: true,
-    }),
-    signal: abortSignal,
-  })
-  return await readSSEStream(response, onEvent)
+  return startChatRun({
+    message,
+    chat_model_id: chatModelId,
+    image_model_id: imageModelId,
+    video_model_id: videoModelId,
+    session_id: sessionId || '',
+    history: (history || []).map(({ role, content }) => ({ role, content })),
+  }, onEvent, { signal: abortSignal })
 }
 
 

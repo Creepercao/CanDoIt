@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { followRun } from '../src/api/runStream.js'
+import { followRun, startChatRun } from '../src/api/runStream.js'
 
 const frame = (n, type, data = {}) =>
   'id: 0-' + n + '\r\nevent: ' + type + '\r\ndata: ' + JSON.stringify(data) + '\r\n\r\n'
@@ -49,4 +49,31 @@ test('停止信号中断重连等待，错误终态不再重连', async () => {
   const events = []
   await followRun('r', e => events.push(e), { request: async () => new Response(frame(1, 'error')) })
   assert.deepEqual(events, ['error'])
+})
+
+test('断线后只重连 GET，不重复提交或暴露取消令牌', async () => {
+  const paths = [], events = []
+  const request = async (path, init) => {
+    paths.push([path, init.method || 'GET'])
+    if (paths.length === 1) return Response.json({ run_id: 'r', cancel_token: 'secret' })
+    if (paths.length === 2) throw new TypeError('offline')
+    return new Response(frame(1, 'final') + frame(2, 'done'))
+  }
+  await startChatRun({}, (event, data) => events.push({ event, data }), { request, delay })
+  assert.deepEqual(paths.map(p => p[1]), ['POST', 'GET', 'GET'])
+  assert.equal(events[0].event, 'submitted')
+  assert.ok(!JSON.stringify(events).includes('secret'))
+})
+
+test('提交过程中点击停止也会撤销后台任务', async () => {
+  const controller = new AbortController()
+  const calls = []
+  const request = async (path, init) => {
+    controller.abort()
+    calls.push([path, init.headers['X-Cancel-Token']])
+    return Response.json({ run_id: 'r', cancel_token: 'secret' })
+  }
+  await assert.rejects(startChatRun({}, () => {}, { request, signal: controller.signal }),
+    { name: 'AbortError' })
+  assert.deepEqual(calls, [['/api/runs', undefined], ['/api/runs/r/cancel', 'secret']])
 })

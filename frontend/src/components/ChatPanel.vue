@@ -278,6 +278,9 @@ watch(() => store.currentResponse, (val) => {
         <div class="w-8 h-8 rounded-full bg-primary-600 flex items-center justify-center text-sm shrink-0">🤖</div>
         <div class="max-w-[80%] rounded-2xl rounded-bl-md px-4 py-3 bg-surface-800 border border-gray-700/50 shadow-sm text-sm">
           <!-- Live thinking panel -->
+          <p v-if="store.reconnectAttempt" role="status" class="text-xs text-amber-300 mb-2">
+            连接中断，正在恢复当前任务（第 {{ store.reconnectAttempt }} 次重连）
+          </p>
           <ThinkingPanel
             :steps="store.thinkSteps"
             :is-streaming="true"

@@ -1,3 +1,32 @@
+export async function startChatRun(payload, onEvent, { signal, request = fetch, delay } = {}) {
+  signal?.throwIfAborted()
+  // Never retry a POST whose outcome is unknown. If Stop is clicked during
+  // submission, wait for the ID so we can also stop the job on the server.
+  const response = await request('/api/runs', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload), signal: AbortSignal.timeout(30000),
+  })
+  if (!response.ok) throw new Error('提交任务失败 ' + response.status)
+  const { run_id, cancel_token } = await response.json()
+  if (!run_id || !cancel_token) throw new Error('服务端未返回完整的运行信息')
+  onEvent('submitted', { run_id })
+  try {
+    await followRun(run_id, onEvent, { signal, request, delay })
+  } catch (error) {
+    if (signal?.aborted) {
+      try {
+        const result = await request('/api/runs/' + encodeURIComponent(run_id) + '/cancel', {
+          method: 'POST', headers: { 'X-Cancel-Token': cancel_token }, signal: AbortSignal.timeout(5000),
+        })
+        if (!result.ok) throw new Error()
+      } catch {
+        throw new Error('未能确认后台任务停止，运行编号 ' + run_id)
+      }
+    }
+    throw error
+  }
+}
+
 // Only a complete SSE frame advances the cursor. Discard a torn tail on EOF.
 export async function* readRunFrames(body, onChunk) {
   const reader = body.getReader()

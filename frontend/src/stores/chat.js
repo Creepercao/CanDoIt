@@ -97,6 +97,7 @@ export const useChatStore = defineStore('chat', () => {
   const pendingApprovals = ref([])      // approvals waiting for a human
   const approvalHistory = ref([])
   const currentRunId = ref('')          // run id of the latest request
+  const reconnectAttempt = ref(0)
   const currentVerification = ref(null) // goal-confirmation verdict
   const safetyBusy = ref(false)
   const reviewProbe = ref(null)         // ad-hoc /safety/review result
@@ -686,6 +687,8 @@ export const useChatStore = defineStore('chat', () => {
     let finalUsage = null
     let finalMemory = null
     const collaborationIds = new Set()
+    currentRunId.value = ''
+    reconnectAttempt.value = 0
 
     // Create abort controller for stop button
     abortController = new AbortController()
@@ -702,7 +705,14 @@ export const useChatStore = defineStore('chat', () => {
         stream: true,
         abortSignal: abortController.signal,
         onEvent: (eventType, data) => {
+          reconnectAttempt.value = eventType === 'reconnecting' ? data.attempt : 0
           switch (eventType) {
+            case 'submitted':
+              currentRunId.value = data.run_id
+              break
+            case 'plan_error':
+              addThinkStep({ type: 'phase', phase: 'plan_error', message: data.reason })
+              break
             case 'a2a':
               if (acceptEvent(collaborationIds, data)) addThinkStep({ type: 'a2a', event: data })
               break
@@ -821,11 +831,8 @@ export const useChatStore = defineStore('chat', () => {
               })
               break
             case 'final':
-              // Accumulate tokens already handled via 'token' events;
-              // only use final.response as fallback when no tokens arrived.
-              if (!currentResponse.value || currentResponse.value.trim().length === 0) {
-                currentResponse.value = data.response || ''
-              }
+              // A full response also repairs any tokens lost to stream retention.
+              if (typeof data.response === 'string') currentResponse.value = data.response
               finalChartResults = data.chart_results || []
               finalImageResults = data.image_results || []
               finalHtmlResults = data.html_results || []
@@ -836,8 +843,7 @@ export const useChatStore = defineStore('chat', () => {
               finalMemory = data.memory || null
               break
             case 'error':
-              currentResponse.value = `**Error:** ${data.error}`
-              break
+              throw new Error(data.error || '运行失败')
           }
         },
       })
@@ -868,11 +874,14 @@ export const useChatStore = defineStore('chat', () => {
           timestamp: Date.now(),
           thinkSteps: [...thinkSteps.value],
           stopped: true,
+          run_id: currentRunId.value,
         })
       } else {
         messages.value.push({
           role: 'assistant',
-          content: `**Error:** ${e.message}`,
+          content: [currentResponse.value, `**Error:** ${e.message}`].filter(Boolean).join('\n\n'),
+          run_id: currentRunId.value,
+          thinkSteps: [...thinkSteps.value],
           timestamp: Date.now(),
           isError: true,
         })
@@ -880,6 +889,7 @@ export const useChatStore = defineStore('chat', () => {
     } finally {
       isLoading.value = false
       abortController = null
+      reconnectAttempt.value = 0
       _persistMessages()
     }
   }
@@ -935,7 +945,7 @@ export const useChatStore = defineStore('chat', () => {
     // Safety / execution review
     safetyStatus, safetyPolicy, safetySettings, auditRecords, auditDays,
     auditFilter, auditChain, pendingApprovals, approvalHistory,
-    currentRunId, currentVerification, safetyBusy, reviewProbe,
+    currentRunId, reconnectAttempt, currentVerification, safetyBusy, reviewProbe,
     loadModels, doRefreshModels, sendChatMessage, stopGeneration,
     doGenerateImage, doGenerateVideo, clearChat,
     loadSkills, doToggleSkill, doInstallPackage, doUninstallPackage,
