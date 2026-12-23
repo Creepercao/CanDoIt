@@ -17,9 +17,11 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import secrets
 import os
+import secrets
 import time
+from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from typing import Any, AsyncGenerator
 
 logger = logging.getLogger("mq.bus")
@@ -449,8 +451,23 @@ def _mem_id_after(candidate: str, cursor: str) -> bool:
 
 
 _bus = RunEventBus()
+_worker_bus: ContextVar[RunEventBus | None] = ContextVar("worker_bus", default=None)
+
+
+@asynccontextmanager
+async def worker_bus():
+    """Redis pools belong to one Celery task's asyncio.run loop."""
+    if _bus.backend == "memory":
+        yield
+        return
+    bus = RunEventBus()
+    token = _worker_bus.set(bus)
+    try:
+        yield
+    finally:
+        _worker_bus.reset(token)
+        await bus.close()
 
 
 def get_event_bus() -> RunEventBus:
-    """Return the process-wide event bus."""
-    return _bus
+    return _worker_bus.get() or _bus

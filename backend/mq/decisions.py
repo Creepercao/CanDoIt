@@ -18,6 +18,8 @@ import json
 import logging
 import os
 import time
+from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from typing import Any
 
 logger = logging.getLogger("mq.decisions")
@@ -180,7 +182,26 @@ class ApprovalStore:
 
 
 _store = ApprovalStore()
+_worker_store: ContextVar[ApprovalStore | None] = ContextVar("worker_store", default=None)
+
+
+@asynccontextmanager
+async def worker_approvals():
+    if _store.backend == "memory":
+        yield
+        return
+    store = ApprovalStore()
+    token = _worker_store.set(store)
+    try:
+        yield
+    finally:
+        _worker_store.reset(token)
+        if store._redis is not None:
+            try:
+                await store._redis.aclose()
+            except Exception:
+                logger.warning("Approval store cleanup failed")
 
 
 def get_approval_store() -> ApprovalStore:
-    return _store
+    return _worker_store.get() or _store

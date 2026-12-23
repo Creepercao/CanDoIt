@@ -207,7 +207,15 @@ def run_sync(payload: dict) -> dict:
     on every task.
     """
     _ensure_bootstrap()
-    return asyncio.run(run_in_worker(payload))
+    return asyncio.run(_run_isolated(payload))
+
+
+async def _run_isolated(payload):
+    from backend.mq.bus import worker_bus
+    from backend.mq.decisions import worker_approvals
+
+    async with worker_bus(), worker_approvals():
+        return await run_in_worker(payload)
 
 
 @functools.lru_cache(maxsize=1)

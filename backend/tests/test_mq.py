@@ -25,6 +25,45 @@ def isolated_history(tmp_path, monkeypatch):
     monkeypatch.setattr("backend.observability.store.runs_dir", lambda: tmp_path / "runs")
 
 
+def test_worker_redis_clients_belong_to_one_loop(monkeypatch):
+    from types import SimpleNamespace
+    from backend.mq import bus, decisions, worker
+
+    clients = []
+
+    class Client:
+        def __init__(self):
+            self.loop = asyncio.get_running_loop()
+            self.closed = False
+            clients.append(self)
+
+        async def aclose(self):
+            assert self.loop is asyncio.get_running_loop()
+            self.closed = True
+
+    redis = SimpleNamespace(from_url=lambda *args, **kwargs: Client())
+    monkeypatch.setenv("REDIS_URL", "redis://test")
+    for module in (bus, decisions):
+        monkeypatch.setattr(module, "REDIS_AVAILABLE", True)
+        monkeypatch.setattr(module, "aioredis", redis)
+    monkeypatch.setattr(bus, "_bus", SimpleNamespace(backend="redis"))
+    monkeypatch.setattr(decisions, "_store", SimpleNamespace(backend="redis"))
+    monkeypatch.setattr(worker, "_ensure_bootstrap", lambda: True)
+
+    async def check(payload):
+        for resource in (bus.get_event_bus(), decisions.get_approval_store()):
+            assert resource._redis.loop is asyncio.get_running_loop()
+        return payload
+
+    monkeypatch.setattr(worker, "run_in_worker", check)
+    for i in range(2):
+        assert worker.run_sync({"i": i}) == {"i": i}
+        assert bus.get_event_bus() is bus._bus
+        assert decisions.get_approval_store() is decisions._store
+    assert len(clients) == 4 and all(c.closed for c in clients)
+    assert clients[0].loop is not clients[2].loop
+
+
 def test_worker_history_and_synthesis_failure(monkeypatch, safety_env):
     from backend.mq import worker
     from backend.observability import current_trace, get_run
