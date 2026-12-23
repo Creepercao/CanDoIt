@@ -20,6 +20,48 @@ def _run(coro):
     return asyncio.run(coro)
 
 
+@pytest.fixture(autouse=True)
+def isolated_history(tmp_path, monkeypatch):
+    monkeypatch.setattr("backend.observability.store.runs_dir", lambda: tmp_path / "runs")
+
+
+def test_worker_history_and_synthesis_failure(monkeypatch, safety_env):
+    from backend.mq import worker
+    from backend.observability import current_trace, get_run
+
+    bus = RunEventBus()
+    monkeypatch.setattr("backend.mq.bus._bus", bus)
+
+    async def graph(payload, labels):
+        current_trace().note(collaboration_events=[{"phase": "received"}])
+        yield {"event": "_agent_loop_done", "data": {"state": payload}}
+
+    async def synth(state, bus, run_id):
+        if run_id == "fail":
+            raise RuntimeError("model unavailable")
+        return "answer"
+
+    async def memory(req, state):
+        assert state["final_response"] == "answer"
+        return {"stored": ["item"]}
+
+    monkeypatch.setattr("backend.agents.runner.stream_run", graph)
+    monkeypatch.setattr(worker, "_synthesize", synth)
+    monkeypatch.setattr("backend.api.chat._remember", memory)
+    _run(worker.run_in_worker({"run_id": "ok", "session_id": "session"}))
+    record = get_run("ok")
+    assert record["ended_at"] and record["session_id"] == "session"
+    assert record["collaboration_events"] == [{"phase": "received"}]
+    final = _run(_collect_events(bus, "ok"))[0]["data"]
+    assert final["usage"] == record["usage"]
+    assert final["memory"]["stored"] == ["item"]
+    with pytest.raises(RuntimeError):
+        _run(worker.run_in_worker({"run_id": "fail"}))
+    assert get_run("fail")["status"] == "failed"
+    assert _run(bus.status("fail")) == "error"
+    assert [e["event"] for e in _run(_collect_events(bus, "fail")) if e.get("id")] == ["error"]
+
+
 # ── event bus ──────────────────────────────────────────────────────────
 
 

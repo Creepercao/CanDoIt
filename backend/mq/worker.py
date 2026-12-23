@@ -30,11 +30,42 @@ def bootstrap() -> None:
 
 async def run_in_worker(payload: dict) -> dict:
     """Drive one run inside the worker and publish its terminal frames."""
-    from backend.agents.runner import stream_run
     from backend.mq import get_event_bus
+    from backend.observability import save_run, track_run
 
     bus = get_event_bus()
     run_id = payload.get("run_id", "")
+    result = {}
+    trace = None
+    try:
+        with track_run(run_id, session_id=payload.get("session_id", ""),
+                       request=payload.get("user_request", "")) as trace:
+            result = await _drive(payload, bus, run_id, trace)
+        return result
+    except asyncio.CancelledError:
+        if trace:
+            trace.note(status="cancelled")
+        await bus.mark(run_id, "cancelled")
+        raise
+    except Exception as exc:
+        logger.exception("Async run failed")
+        if trace:
+            trace.note(status="failed")
+        await bus.publish(run_id, "error", {"error": str(exc)})
+        await bus.mark(run_id, "error", str(exc))
+        raise
+    finally:
+        if trace and result.get("terminal") != "duplicate":
+            try:
+                save_run(trace.to_dict())
+            except Exception:
+                logger.warning("Could not save run %s", run_id)
+
+
+async def _drive(payload, bus, run_id, trace):
+    from backend.agents.runner import stream_run
+    from backend.api.chat import ChatRequest, _finish_trace, _remember, get_audit_log
+    from backend.observability import KIND_MEMORY, KIND_SYNTH
 
     labels: dict[str, str] = {}
     try:
@@ -55,6 +86,11 @@ async def run_in_worker(payload: dict) -> dict:
     if final_state.get("_duplicate_run"):
         # Never mark the owner's stream done or publish a second answer.
         return {"run_id": run_id, "terminal": "duplicate", "reason": final_state["_stopped_reason"]}
+    _finish_trace(trace, final_state)
+    if final_state.get("_run_failed"):
+        # The graph driver has already published the error and marked the run.
+        trace.note(status="failed")
+        return {"run_id": run_id, "terminal": "error"}
     response = final_state.get("final_response") or ""
 
     # Direct replies already published ``final``/``done`` inside the graph.
@@ -63,8 +99,26 @@ async def run_in_worker(payload: dict) -> dict:
         await bus.mark(run_id, "done")
         return {"run_id": run_id, "response_chars": len(response), "terminal": "graph"}
 
+    memory = {}
     if not response and not final_state.get("_skip_synthesizer"):
-        response = await _synthesize(final_state, bus, run_id)
+        with trace.chain.span(KIND_SYNTH, "synthesizer 综合汇总") as span:
+            response = await _synthesize(final_state, bus, run_id)
+            span.set(chars=len(response))
+        trace.note(response_chars=len(response))
+        req = ChatRequest(message=payload.get("user_request", ""),
+                          chat_model_id=payload.get("chat_model_id", ""),
+                          session_id=payload.get("session_id", ""))
+        with trace.chain.span(KIND_MEMORY, "抽取长期记忆") as span:
+            memory = await _remember(req, {**final_state, "final_response": response})
+            span.set(stored=len(memory.get("stored", [])), pending=len(memory.get("pending", [])))
+        try:
+            get_audit_log().record("run.delivered", run_id=run_id, session_id=req.session_id,
+                                   stage="deliver", actor="orchestrator", decision="allow",
+                                   severity="info", message="最终回复已交付",
+                                   details={"response_chars": len(response),
+                                            "verification_status": (final_state.get("_verification") or {}).get("status", "")})
+        except Exception:
+            logger.warning("Delivery audit unavailable")
 
     collected_html = final_state.get("_collected_html") or []
     verification = final_state.get("_verification") or {}
@@ -77,6 +131,8 @@ async def run_in_worker(payload: dict) -> dict:
         "run_id": run_id,
         "safety": final_state.get("_safety") or {},
         "verification": verification,
+        "usage": trace.usage(),
+        "memory": memory,
         "safety_blocks": final_state.get("safety_blocks") or [],
         "recalled_memories": final_state.get("_recalled_memories", []),
     })
@@ -90,14 +146,8 @@ async def _synthesize(state: dict, bus, run_id: str) -> str:
     """Stream the final answer, publishing token events as they arrive."""
     from langchain_core.messages import HumanMessage
 
-    try:
-        from backend.api.chat import _build_synth_prompt
-        from backend.models.provider import create_chat_model
-    except Exception as exc:
-        logger.error("Synthesis unavailable in worker: %s", exc)
-        return ""
-
-    await bus.publish(run_id, "phase", {"phase": "synthesize", "message": "synthesizing..."})
+    from backend.api.chat import _build_synth_prompt
+    from backend.models.provider import create_chat_model
 
     prompt = _build_synth_prompt(
         state.get("user_request", ""), state, state.get("messages") or []
@@ -110,15 +160,11 @@ async def _synthesize(state: dict, bus, run_id: str) -> str:
     )
 
     chunks: list[str] = []
-    try:
-        async for chunk in model.astream([HumanMessage(content=prompt)]):
-            text = chunk.content if hasattr(chunk, "content") else str(chunk)
-            if text:
-                chunks.append(text)
-                await bus.publish(run_id, "token", {"text": text})
-    except Exception as exc:
-        logger.error("Synthesis streaming failed: %s", exc)
-        await bus.publish(run_id, "error", {"error": f"Synthesis failed: {exc}"})
+    async for chunk in model.astream([HumanMessage(content=prompt)]):
+        text = chunk.content if hasattr(chunk, "content") else str(chunk)
+        if text:
+            chunks.append(text)
+            await bus.publish(run_id, "token", {"text": text})
 
     from backend.agents.a2a.collaboration import gap_notice
     notice = gap_notice(state)

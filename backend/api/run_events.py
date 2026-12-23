@@ -107,15 +107,8 @@ async def _run_inline(run_id: str, state: dict) -> None:
 
     try:
         await run_in_worker(state)
-    except Exception as exc:
+    except Exception:
         logger.exception("Inline run %s failed", run_id)
-        try:
-            bus = get_event_bus()
-            await bus.publish(run_id, "error", {"error": str(exc)})
-            await bus.publish(run_id, "done", {})
-            await bus.mark(run_id, "error", str(exc))
-        except Exception:  # pragma: no cover
-            pass
 
 
 @router.get("/runs/{run_id}/events")
