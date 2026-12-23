@@ -236,6 +236,14 @@ def test_run_events_endpoint_replays_and_stops(client):
         assert "event: done" in body
         # The frame carries an id so EventSource can send Last-Event-ID.
         assert "id: " in body
+        first_id = body.split("id: ", 1)[1].splitlines()[0]
+        resumed = client.get("/api/runs/run_sse/events?last_id=0-0",
+                             headers={"Last-Event-ID": first_id})
+        assert "event: phase" not in resumed.text
+        assert "event: done" in resumed.text
+        assert client.get(f"/api/runs/run_sse/events?last_id={first_id}").text == resumed.text
+        assert client.get("/api/runs/run_sse/events?last_id=bad").status_code == 400
+        assert client.get("/api/runs/expired/events").status_code == 404
     finally:
         bus_mod._bus = original
 

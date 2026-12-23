@@ -17,13 +17,14 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from typing import AsyncGenerator
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Header, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
-from backend.mq import get_event_bus, mq_backend
+from backend.mq import get_event_bus
 from backend.mq.decisions import get_approval_store
 from backend.mq.dispatch import dispatch_run
 
@@ -89,8 +90,6 @@ async def create_run(req: AsyncRunRequest):
         # Inline mode: drive it in the background, events still go to the bus.
         import asyncio
 
-        from backend.mq.worker import run_in_worker
-
         task = asyncio.create_task(
             _run_inline(run_id, state),
             name=f"inline-run:{run_id}",
@@ -99,7 +98,7 @@ async def create_run(req: AsyncRunRequest):
         task.add_done_callback(_BACKGROUND_TASKS.discard)
         logger.info("Run %s started inline", run_id)
 
-    return {"run_id": run_id, "task_id": task_id, "mode": mq_backend()}
+    return {"run_id": run_id, "task_id": task_id, "mode": "celery" if task_id else "inline"}
 
 
 async def _run_inline(run_id: str, state: dict) -> None:
@@ -120,18 +119,25 @@ async def _run_inline(run_id: str, state: dict) -> None:
 
 
 @router.get("/runs/{run_id}/events")
-async def run_events(run_id: str, last_id: str = ""):
+async def run_events(run_id: str, last_id: str = "", last_event_id: str = Header(default="")):
     """Tail a run's event stream, resumable from ``last_id``.
 
     The ``id:`` field on each frame lets ``EventSource`` reconnect on its own
     and send ``Last-Event-ID`` — clients that do not use EventSource can pass
     ``?last_id=`` explicitly.
     """
+    # EventSource reuses the initial query string when reconnecting. The new
+    # browser cursor must take precedence over that original starting point.
+    cursor = last_event_id or last_id or "0-0"
+    if not re.fullmatch(r"0|[0-9]{1,20}-[0-9]{1,20}", cursor):
+        raise HTTPException(status_code=400, detail="Invalid event cursor")
     bus = get_event_bus()
+    if await bus.status(run_id) == "unknown":
+        raise HTTPException(status_code=404, detail="Run unavailable or expired")
 
     async def generate() -> AsyncGenerator[str, None]:
         try:
-            async for item in bus.stream(run_id, last_id or "0-0"):
+            async for item in bus.stream(run_id, cursor):
                 event = item.get("event", "")
                 if event == "heartbeat":
                     yield ": heartbeat\n\n"
