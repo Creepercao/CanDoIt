@@ -88,6 +88,37 @@ class ApprovalStore:
             self._memory[approval_id] = decision
         self._event(approval_id).set()
 
+    async def decide_pending(self, approval_id: str, decision: dict, *, run_id: str | None = None) -> bool:
+        """Consume a pending interrupt once, atomically with publishing the answer."""
+        pending = _pending_key(approval_id)
+        if self._redis is not None:
+            from redis.exceptions import WatchError
+
+            try:
+                async with self._redis.pipeline() as pipe:
+                    await pipe.watch(pending)
+                    raw = await pipe.get(pending)
+                    meta = json.loads(raw) if raw else None
+                    if not meta or (run_id is not None and meta.get("run_id") != run_id):
+                        return False
+                    payload = json.dumps({**decision, "run_id": meta["run_id"]})
+                    pipe.multi()
+                    pipe.setex(_key(approval_id), DECISION_TTL_SECONDS, payload)
+                    pipe.delete(pending)
+                    await pipe.execute()
+            except WatchError:
+                return False
+        else:
+            meta = self._pending.get(approval_id)
+            if not meta or (run_id is not None and meta.get("run_id") != run_id):
+                return False
+            self._pending.pop(approval_id)
+            self._memory[approval_id] = {**decision, "run_id": meta["run_id"]}
+        waiter = self._events.get(approval_id)
+        if waiter:
+            waiter.set()
+        return True
+
     async def get(self, approval_id: str) -> dict | None:
         if self._redis is not None:
             try:

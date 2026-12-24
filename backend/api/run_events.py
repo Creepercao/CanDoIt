@@ -177,12 +177,13 @@ async def run_status(run_id: str):
 async def submit_approval(run_id: str, approval_id: str, decision: ApprovalDecision):
     """Answer a graph interrupt so the paused run can resume."""
     store = get_approval_store()
-    await store.put(approval_id, {
+    recorded = await store.decide_pending(approval_id, {
         "approved": decision.approved,
         "decided_by": decision.decided_by,
         "note": decision.note,
-        "run_id": run_id,
-    })
+    }, run_id=run_id)
+    if not recorded:
+        raise HTTPException(status_code=409, detail="审批已处理、已过期或与当前运行不匹配")
     logger.info(
         "Approval %s for run %s: %s",
         approval_id, run_id, "approved" if decision.approved else "rejected",

@@ -366,6 +366,8 @@ def test_submit_approval_endpoint_records_decision(client):
     original = decisions_mod._store
     decisions_mod._store = store
     try:
+        _run(store.register("appr_http", {"run_id": "run_x"}))
+        assert client.post("/api/runs/other/approvals/appr_http", json={"approved": False}).status_code == 409
         response = client.post(
             "/api/runs/run_x/approvals/appr_http",
             json={"approved": True, "decided_by": "tester"},
@@ -375,6 +377,10 @@ def test_submit_approval_endpoint_records_decision(client):
         assert decision is not None
         assert decision["approved"] is True
         assert decision["run_id"] == "run_x"
+        assert not _run(store.pending())
+        assert client.post("/api/runs/run_x/approvals/appr_http", json={"approved": False}).status_code == 409
+        assert client.post("/api/safety/approvals/appr_http", json={"approved": False}).status_code == 409
+        assert _run(store.get("appr_http"))["approved"] is True
     finally:
         decisions_mod._store = original
 
@@ -506,6 +512,7 @@ def test_legacy_approval_endpoint_feeds_the_run_decision_store(client):
     original = decisions_mod._store
     decisions_mod._store = store
     try:
+        _run(store.register("appr_graph", {"run_id": "run_graph"}))
         response = client.post(
             "/api/safety/approvals/appr_graph",
             json={"approved": True, "decided_by": "tester"},
