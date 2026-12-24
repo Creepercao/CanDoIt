@@ -1,6 +1,8 @@
 import { defineStore } from 'pinia'
 import { acceptEvent } from '../utils/collaboration.js'
 import { normalizeApproval, pendingItems } from '../utils/approvals.js'
+import { activeRun, rememberRun, forgetRun } from '../api/activeRun.js'
+import { RunDisconnectedError } from '../api/runStream.js'
 import { ref, computed, watch } from 'vue'
 import {
   fetchChatModels, fetchImageModels, fetchVideoModels,
@@ -27,7 +29,8 @@ function saveSetting(key, val) {
 function loadLocalMessages() {
   try {
     const raw = localStorage.getItem('multiagent_msgs')
-    return raw ? JSON.parse(raw) : []
+    const messages = raw ? JSON.parse(raw) : []
+    return Array.isArray(messages) ? messages : []
   } catch { return [] }
 }
 
@@ -101,6 +104,10 @@ export const useChatStore = defineStore('chat', () => {
   const approvalError = ref('')
   const currentRunId = ref('')          // run id of the latest request
   const reconnectAttempt = ref(0)
+  const recovering = ref(false)
+  const disconnected = ref(false)
+  const chatLocked = computed(() => isLoading.value || disconnected.value)
+  let retryHandle = null
   const currentVerification = ref(null) // goal-confirmation verdict
   const safetyBusy = ref(false)
   const reviewProbe = ref(null)         // ad-hoc /safety/review result
@@ -566,28 +573,36 @@ export const useChatStore = defineStore('chat', () => {
 
   // ---- Session management ----
 
-  async function loadSessions() {
+  async function loadSessions(restore = true) {
+    const lastId = loadLocalSessionId()
+    const localMsgs = restore ? loadLocalMessages() : []
+    const handle = restore && activeRun(lastId, localMsgs.at(-1))
+    if (handle && !chatLocked.value) {
+      currentSessionId.value = lastId
+      messages.value = localMsgs
+      activeTab.value = 'chat'
+      runChat('', handle)
+    }
     try {
       const result = await fetchSessions()
       sessions.value = result.sessions || []
-      // Restore last session if available
-      const lastId = loadLocalSessionId()
+      if (!restore || handle || chatLocked.value || currentSessionId.value) return
       if (lastId && sessions.value.find(s => s.id === lastId)) {
         currentSessionId.value = lastId
         // Load messages from localStorage (fast, works offline)
-        const localMsgs = loadLocalMessages()
         if (localMsgs.length > 0) {
           messages.value = localMsgs
         } else {
           // Fallback: load from backend
           const session = await fetchSession(lastId)
-          if (session && !session.error) {
+          if (!chatLocked.value && currentSessionId.value === lastId && session && !session.error) {
             messages.value = session.messages || []
           }
         }
       }
     } catch (e) {
       console.error('Failed to load sessions:', e)
+      if (!restore || handle || chatLocked.value || currentSessionId.value) return
       // Fallback: load from localStorage only
       messages.value = loadLocalMessages()
       currentSessionId.value = loadLocalSessionId()
@@ -595,6 +610,7 @@ export const useChatStore = defineStore('chat', () => {
   }
 
   async function newSession() {
+    if (chatLocked.value) return
     currentSessionId.value = ''
     messages.value = []
     thinkSteps.value = []
@@ -605,12 +621,12 @@ export const useChatStore = defineStore('chat', () => {
   }
 
   async function switchSession(id) {
-    if (id === currentSessionId.value) return
+    if (chatLocked.value || id === currentSessionId.value) return
     currentSessionId.value = id
     saveLocalSessionId(id)
     try {
       const session = await fetchSession(id)
-      if (session && !session.error) {
+      if (!chatLocked.value && currentSessionId.value === id && session && !session.error) {
         messages.value = session.messages || []
         saveLocalMessages(messages.value)
       }
@@ -620,7 +636,7 @@ export const useChatStore = defineStore('chat', () => {
   }
 
   async function deleteSession(id) {
-    if (!id) return
+    if (!id || (chatLocked.value && id === currentSessionId.value)) return
     try {
       await deleteSessionApi(id)
     } catch (e) {
@@ -659,16 +675,34 @@ export const useChatStore = defineStore('chat', () => {
       saveSession(currentSessionId.value, messages.value).catch(() => {})
       // Refresh session list (title may have been updated)
       if (messages.value.length <= 2) {
-        loadSessions()
+        loadSessions(false)
       }
     }
   }
 
   async function sendChatMessage(text) {
-    if (!text.trim() || isLoading.value) return
+    if (!text.trim() || chatLocked.value) return
 
     messages.value.push({ role: 'user', content: text, timestamp: Date.now() })
+    return runChat(text)
+  }
 
+  function retryChat() {
+    if (retryHandle && !isLoading.value) return runChat('', retryHandle)
+  }
+
+  function dismissRecovery() {
+    if (!disconnected.value) return
+    forgetRun(currentRunId.value)
+    retryHandle = null
+    disconnected.value = false
+  }
+
+  async function runChat(text, resume = null) {
+    retryHandle = resume
+    disconnected.value = false
+    recovering.value = !!resume
+    approvalError.value = ''
     isLoading.value = true
     thinkSteps.value = []
     currentResponse.value = ''
@@ -692,9 +726,15 @@ export const useChatStore = defineStore('chat', () => {
     abortController = new AbortController()
 
     try {
-      await _ensureSession()
+      if (!resume) await _ensureSession()
       await sendMessage({
         message: text,
+        resume,
+        onSubmitted: handle => {
+          retryHandle = handle
+          saveLocalMessages(messages.value)
+          rememberRun(handle, currentSessionId.value, messages.value.at(-1))
+        },
         chatModelId: selectedChatModel.value,
         imageModelId: selectedImageModel.value,
         videoModelId: selectedVideoModel.value,
@@ -870,7 +910,9 @@ export const useChatStore = defineStore('chat', () => {
         memory: finalMemory,
       })
     } catch (e) {
-      if (e.name === 'AbortError') {
+      if (e instanceof RunDisconnectedError && retryHandle) {
+        disconnected.value = true
+      } else if (e.name === 'AbortError') {
         // User stopped — save whatever we got
         const partial = currentResponse.value || '(已停止)'
         messages.value.push({
@@ -895,6 +937,11 @@ export const useChatStore = defineStore('chat', () => {
       isLoading.value = false
       abortController = null
       reconnectAttempt.value = 0
+      recovering.value = false
+      if (!disconnected.value) {
+        if (retryHandle) forgetRun(retryHandle.run_id)
+        retryHandle = null
+      }
       _persistMessages()
     }
   }
@@ -932,12 +979,14 @@ export const useChatStore = defineStore('chat', () => {
   }
 
   function clearChat() {
+    if (chatLocked.value) return
     messages.value = []
     thinkSteps.value = []
     currentResponse.value = ''
   }
 
   return {
+    recovering, disconnected, chatLocked, retryChat, dismissRecovery,
     messages, isLoading, thinkSteps, currentResponse,
     chatModels, imageModels, videoModels,
     selectedChatModel, selectedImageModel, selectedVideoModel,

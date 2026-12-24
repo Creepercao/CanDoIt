@@ -106,6 +106,7 @@ watch(() => store.currentResponse, (val) => {
       <h2 class="font-semibold text-lg">💬 多智能体对话</h2>
       <button
         @click="store.clearChat()"
+        :disabled="store.chatLocked"
         class="text-xs text-gray-400 hover:text-slate-900 px-3 py-1 rounded-lg hover:bg-surface-700 transition-colors"
       >
         清空对话
@@ -278,6 +279,9 @@ watch(() => store.currentResponse, (val) => {
         <div class="w-8 h-8 rounded-full bg-primary-600 flex items-center justify-center text-sm shrink-0">🤖</div>
         <div class="max-w-[80%] rounded-2xl rounded-bl-md px-4 py-3 bg-surface-800 border border-gray-700/50 shadow-sm text-sm">
           <!-- Live thinking panel -->
+          <p v-if="store.recovering && !store.reconnectAttempt" role="status" class="text-xs text-sky-300 mb-2">
+            已重新订阅原任务 · {{ store.currentRunId }}
+          </p>
           <p v-if="store.reconnectAttempt" role="status" class="text-xs text-amber-300 mb-2">
             连接中断，正在恢复当前任务（第 {{ store.reconnectAttempt }} 次重连）
           </p>
@@ -305,6 +309,14 @@ watch(() => store.currentResponse, (val) => {
 
     <!-- Input -->
     <div class="px-4 py-2 border-t border-gray-700/50 shrink-0">
+      <div v-if="store.disconnected" role="alert" class="mb-3 rounded-lg bg-amber-50 p-3 text-xs text-amber-950">
+        连接中断，后台任务可能仍在运行。放弃恢复不会停止任务。
+        <div class="mt-2 flex gap-3 items-center flex-wrap">
+          <button class="rounded bg-amber-800 px-3 py-1 text-white" @click="store.retryChat()">重新连接</button>
+          <button class="underline" @click="store.dismissRecovery()">放弃恢复</button>
+          <span class="font-mono">{{ store.currentRunId }}</span>
+        </div>
+      </div>
       <div class="flex gap-2">
         <div class="flex-1 flex flex-col">
           <textarea
@@ -314,7 +326,7 @@ watch(() => store.currentResponse, (val) => {
             rows="2"
             class="flex-1 bg-surface-800 border border-gray-600 rounded-xl px-4 py-2.5 text-sm text-slate-900
                    placeholder-gray-500 resize-none focus:border-primary-500 focus:outline-none"
-            :disabled="store.isLoading"
+            :disabled="store.chatLocked"
           ></textarea>
           <div class="text-[10px] text-gray-500 mt-1 flex items-center gap-1">
             <span class="w-1.5 h-1.5 rounded-full bg-green-500"></span>
@@ -332,7 +344,7 @@ watch(() => store.currentResponse, (val) => {
         <button
           v-else
           @click="send"
-          :disabled="!input.trim()"
+          :disabled="store.chatLocked || !input.trim()"
           class="px-5 py-2.5 bg-primary-600 hover:bg-primary-500 disabled:bg-gray-700 disabled:text-gray-500
                  text-white rounded-xl font-medium transition-colors shrink-0"
         >

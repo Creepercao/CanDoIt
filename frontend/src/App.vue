@@ -84,6 +84,7 @@ async function deleteSession(session) {
           <span class="text-[10px] text-gray-500 uppercase tracking-wider">Sessions</span>
           <button
             @click="store.newSession()"
+            :disabled="store.chatLocked"
             class="text-xs text-gray-500 hover:text-slate-900 px-2 py-0.5 rounded hover:bg-surface-700 transition-colors"
             title="New Chat"
           >+</button>
@@ -101,6 +102,7 @@ async function deleteSession(session) {
           >
             <button
               @click="store.switchSession(s.id)"
+              :disabled="store.chatLocked"
               class="min-w-0 flex-1 text-left px-2 py-1.5 truncate"
               :title="s.meta?.title || 'New Chat'"
             >
@@ -108,6 +110,7 @@ async function deleteSession(session) {
             </button>
             <button
               @click.stop="deleteSession(s)"
+              :disabled="store.chatLocked && store.currentSessionId === s.id"
               class="shrink-0 w-6 h-6 rounded-md text-gray-600 hover:text-red-300 hover:bg-red-500/10 opacity-0 group-hover:opacity-100 transition"
               title="Delete session"
               aria-label="Delete session"
