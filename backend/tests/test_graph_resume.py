@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import asyncio
 
+import pytest
+
 from langgraph.types import Command
 
 
@@ -28,6 +30,42 @@ def _initial_state(run_id: str, request: str) -> dict:
     state["run_id"] = run_id  # pin the thread id so both phases share it
     state["_skip_synthesizer"] = True
     return state
+
+
+@pytest.mark.parametrize("timeout", [True, False])
+def test_interrupt_resolves_once_with_original_id(timeout, monkeypatch, safety_env, fake_skills):
+    from backend.agents import runner
+    from backend.mq import bus, decisions
+
+    monkeypatch.setenv("AGENT_CHECKPOINT_BACKEND", "memory")
+    monkeypatch.setenv("AGENT_APPROVAL_TIMEOUT_SECONDS", "0.05" if timeout else "5")
+    monkeypatch.delenv("REDIS_URL", raising=False)
+    monkeypatch.setattr(bus, "_bus", bus.RunEventBus())
+    store = decisions.ApprovalStore()
+    monkeypatch.setattr(decisions, "_store", store)
+    _supervisor_stub(monkeypatch, [{"step": 1, "agent": "code", "prompt": "rm -rf /"}])
+    run_id = "run_timeout" if timeout else "run_decline"
+
+    async def scenario():
+        requested, resolved = [], []
+        async for event in runner.stream_run(_initial_state(run_id, "清理服务器")):
+            data = event["data"]
+            if event["event"] == "approval_required":
+                requested.append(data["approval_id"])
+                pending, = await store.pending()
+                assert pending["stage"] == data["gate"]
+                if not timeout:
+                    assert await store.decide_pending(data["approval_id"], {
+                        "approved": False, "decided_by": "tester",
+                    }, run_id=run_id)
+            elif event["event"] == "approval_resolved":
+                resolved.append(data)
+        answer, = resolved
+        assert requested == [answer["approval_id"]]
+        assert answer["status"] == "rejected"
+        assert answer["decided_by"] == ("timeout" if timeout else "tester")
+        assert not await store.pending()
+    asyncio.run(scenario())
 
 
 def test_paused_run_resumes_from_sqlite_after_a_restart(

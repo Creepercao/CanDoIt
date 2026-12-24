@@ -434,7 +434,7 @@ async def review_plan_node(state: dict) -> dict:
         approved = _answer_approved(answer)
         await _emit(state, "approval_resolved", {
             "run_id": run_id,
-            "approval_id": approval_id,
+            "approval_id": answer.get("approval_id", approval_id) if isinstance(answer, dict) else approval_id,
             "status": "approved" if approved else "rejected",
             "decided_by": (answer or {}).get("decided_by", "human")
             if isinstance(answer, dict) else "human",

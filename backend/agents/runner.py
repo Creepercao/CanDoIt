@@ -138,7 +138,8 @@ async def _pump(
                 await store.register(approval_id, {
                     "approval_id": approval_id,
                     "run_id": run_id,
-                    "stage": value.get("stage", ""),
+                    "stage": value.get("stage") or value.get("gate", ""),
+                    "reasons": value.get("reasons", []),
                     "agent": value.get("agent", ""),
                     "summary": value.get("summary", ""),
                     "risk": value.get("risk", ""),
@@ -153,13 +154,9 @@ async def _pump(
                 if decision is None:
                     # fail-closed: an unanswered approval is a rejection
                     decision = {"approved": False, "decided_by": "timeout"}
-                    await bus.publish(run_id, "approval_resolved", {
-                        "run_id": run_id,
-                        "approval_id": approval_id,
-                        "status": "rejected",
-                        "decided_by": "timeout",
-                    })
-                payload = Command(resume=decision)
+                # The interrupted node re-enters from its first line. Carry the
+                # original ID back so its one resolution matches the request.
+                payload = Command(resume={**decision, "approval_id": approval_id})
 
             snapshot = await graph.aget_state(config)
             final_state = dict(snapshot.values or {})
