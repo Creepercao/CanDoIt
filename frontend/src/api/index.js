@@ -314,8 +314,9 @@ export async function fetchApprovals() {
   return data
 }
 
-export async function decideApproval(approvalId, approved, note = '') {
-  const { data } = await api.post(`/safety/approvals/${encodeURIComponent(approvalId)}`, {
+export async function decideApproval(approvalId, approved, note = '', runId = '') {
+  const prefix = runId ? '/runs/' + encodeURIComponent(runId) : '/safety'
+  const { data } = await api.post(`${prefix}/approvals/${encodeURIComponent(approvalId)}`, {
     approved, note, decided_by: 'user',
   })
   return data

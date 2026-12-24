@@ -118,7 +118,7 @@ async function runProbe() {
 async function decide(item, approved) {
   busy.value = true
   try {
-    await store.doDecideApproval(item.id, approved, approved ? '' : '用户拒绝')
+    await store.doDecideApproval(item, approved, approved ? '' : '用户拒绝')
     await store.loadSafetyStatus()
   } finally {
     busy.value = false
@@ -316,6 +316,7 @@ onMounted(async () => {
 
       <!-- ── Approvals ── -->
       <template v-else-if="activeSection === 'approvals'">
+        <p v-if="store.approvalError" role="alert" class="text-sm text-amber-300">{{ store.approvalError }}</p>
         <div v-if="!approvals.length" class="text-sm text-gray-500">
           当前没有待审批的动作。当计划或某个步骤被判定为高风险时，执行会暂停在这里等待你的决定。
         </div>

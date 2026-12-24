@@ -168,10 +168,10 @@ function toggleFindings(key) {
   showFindings.value[key] = !showFindings.value[key]
 }
 async function approve(item) {
-  await store.doDecideApproval(item.id, true)
+  await store.doDecideApproval(item, true)
 }
 async function reject(item) {
-  await store.doDecideApproval(item.id, false, '用户拒绝')
+  await store.doDecideApproval(item, false, '用户拒绝')
 }
 </script>
 
@@ -211,8 +211,9 @@ async function reject(item) {
       <div class="p-3 space-y-3">
         <CollaborationTimeline :events="collaboration" />
         <!-- ── Pending approvals (human-in-the-loop) ── -->
+        <p v-if="isStreaming && store.approvalError" role="alert" class="text-xs text-amber-300">{{ store.approvalError }}</p>
         <div
-          v-if="pendingApprovals.length"
+          v-if="isStreaming && pendingApprovals.length"
           class="rounded-lg border border-orange-500/50 bg-orange-500/10 p-2.5 space-y-2"
         >
           <div class="text-xs font-medium text-orange-200">
@@ -241,12 +242,14 @@ async function reject(item) {
             <div class="flex gap-2 mt-2">
               <button
                 @click="approve(item)"
+                :disabled="!!store.approvalBusy"
                 class="text-xs px-3 py-1 rounded-lg bg-green-700 hover:bg-green-600 text-white transition-colors"
               >
                 批准执行
               </button>
               <button
                 @click="reject(item)"
+                :disabled="!!store.approvalBusy"
                 class="text-xs px-3 py-1 rounded-lg bg-red-700 hover:bg-red-600 text-white transition-colors"
               >
                 拒绝

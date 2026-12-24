@@ -1,5 +1,6 @@
 import { defineStore } from 'pinia'
 import { acceptEvent } from '../utils/collaboration.js'
+import { normalizeApproval, pendingItems } from '../utils/approvals.js'
 import { ref, computed, watch } from 'vue'
 import {
   fetchChatModels, fetchImageModels, fetchVideoModels,
@@ -96,6 +97,8 @@ export const useChatStore = defineStore('chat', () => {
   const auditChain = ref(null)          // hash-chain verification result
   const pendingApprovals = ref([])      // approvals waiting for a human
   const approvalHistory = ref([])
+  const approvalBusy = ref('')
+  const approvalError = ref('')
   const currentRunId = ref('')          // run id of the latest request
   const reconnectAttempt = ref(0)
   const currentVerification = ref(null) // goal-confirmation verdict
@@ -518,39 +521,34 @@ export const useChatStore = defineStore('chat', () => {
   async function loadApprovals() {
     try {
       const result = await fetchApprovals()
-      pendingApprovals.value = result.pending || []
+      pendingApprovals.value = pendingItems(result)
       approvalHistory.value = result.history || []
     } catch (e) {
       console.error('Failed to load approvals:', e)
     }
   }
 
-  async function doDecideApproval(approvalId, approved, note = '') {
-    // Resolve locally first so the timeline reacts immediately; the run also
-    // gets an approval_resolved event when the wait completes.
-    for (let i = pendingApprovals.value.length - 1; i >= 0; i--) {
-      if (pendingApprovals.value[i].id === approvalId) {
-        const step = {
-          type: 'approval',
-          id: approvalId,
-          status: approved ? 'approved' : 'rejected',
-          risk: pendingApprovals.value[i].risk,
-          summary: pendingApprovals.value[i].summary,
-          reasons: pendingApprovals.value[i].reasons || [],
-          decidedBy: 'user',
-        }
-        const existing = thinkSteps.value.find(
-          s => s.type === 'approval' && s.id === approvalId && s.status === 'pending'
-        )
-        if (existing) Object.assign(existing, step)
-        else thinkSteps.value.push(step)
-        pendingApprovals.value.splice(i, 1)
-        break
+  async function doDecideApproval(item, approved, note = '') {
+    if (approvalBusy.value || !item.id) return
+    approvalBusy.value = item.id
+    approvalError.value = ''
+    const step = thinkSteps.value.find(s => s.type === 'approval' && s.id === item.id)
+    try {
+      const result = await decideApproval(item.id, approved, note, item.approval_id ? item.run_id : '')
+      if (result.already_decided) throw new Error('审批已处理')
+      if (step?.status === 'pending') {
+        step.status = approved ? 'approved' : 'rejected'
+        step.decidedBy = 'user'
       }
+      pendingApprovals.value = pendingApprovals.value.filter(a => a.id !== item.id)
+      return result
+    } catch (error) {
+      if (error.response?.status === 409 && step?.status === 'pending') step.status = 'expired'
+      approvalError.value = error.response?.data?.detail || error.message || '审批提交失败，请重试'
+    } finally {
+      approvalBusy.value = ''
+      await loadApprovals()
     }
-    const result = await decideApproval(approvalId, approved, note)
-    await loadApprovals()
-    return result
   }
 
   async function doReviewText(text, stage = 'action', agent = '') {
@@ -776,10 +774,13 @@ export const useChatStore = defineStore('chat', () => {
               })
               break
             case 'approval_required': {
-              pendingApprovals.value.push(data)
+              data = normalizeApproval(data)
+              if (!pendingApprovals.value.some(a => a.id === data.id)) pendingApprovals.value.push(data)
               addThinkStep({
                 type: 'approval',
                 id: data.id,
+                approval_id: data.approval_id,
+                run_id: data.run_id,
                 status: 'pending',
                 risk: data.risk,
                 stage: data.stage,
@@ -791,6 +792,7 @@ export const useChatStore = defineStore('chat', () => {
               break
             }
             case 'approval_resolved': {
+              data = normalizeApproval(data)
               const idx = pendingApprovals.value.findIndex(a => a.id === data.id)
               if (idx >= 0) pendingApprovals.value.splice(idx, 1)
               const existing = thinkSteps.value.find(
@@ -944,7 +946,7 @@ export const useChatStore = defineStore('chat', () => {
     modelsLoading,
     // Safety / execution review
     safetyStatus, safetyPolicy, safetySettings, auditRecords, auditDays,
-    auditFilter, auditChain, pendingApprovals, approvalHistory,
+    auditFilter, auditChain, pendingApprovals, approvalHistory, approvalBusy, approvalError,
     currentRunId, reconnectAttempt, currentVerification, safetyBusy, reviewProbe,
     loadModels, doRefreshModels, sendChatMessage, stopGeneration,
     doGenerateImage, doGenerateVideo, clearChat,
