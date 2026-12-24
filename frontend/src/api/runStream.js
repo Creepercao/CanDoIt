@@ -1,4 +1,4 @@
-export async function startChatRun(payload, onEvent, { signal, request = fetch, delay } = {}) {
+async function submitRun(payload, request, signal) {
   signal?.throwIfAborted()
   // Never retry a POST whose outcome is unknown. If Stop is clicked during
   // submission, wait for the ID so we can also stop the job on the server.
@@ -9,6 +9,18 @@ export async function startChatRun(payload, onEvent, { signal, request = fetch, 
   if (!response.ok) throw new Error('提交任务失败 ' + response.status)
   const { run_id, cancel_token } = await response.json()
   if (!run_id || !cancel_token) throw new Error('服务端未返回完整的运行信息')
+  return { run_id, cancel_token }
+}
+
+export async function startChatRun(payload, onEvent, {
+  signal, request = fetch, delay, resume, onSubmitted,
+} = {}) {
+  // On a page reload replay the retained events into a fresh view. Cursor
+  // retries within that view are still incremental.
+  const handle = resume ?? await submitRun(payload, request, signal)
+  const { run_id, cancel_token } = handle
+  if (!run_id || !cancel_token) throw new Error('无法恢复运行，缺少运行信息')
+  if (!resume) onSubmitted?.(handle)
   onEvent('submitted', { run_id })
   try {
     await followRun(run_id, onEvent, { signal, request, delay })
@@ -130,8 +142,10 @@ export async function followRun(runId, onEvent, { signal, request = fetch, delay
       signal?.removeEventListener('abort', abort)
     }
     if (receivedFinal) return
-    if (retries >= 5) throw new Error('连接中断，任务可能仍在运行。运行编号 ' + runId)
+    if (retries >= 5) throw new RunDisconnectedError('连接中断，任务可能仍在运行。运行编号 ' + runId)
     onEvent('reconnecting', { attempt: ++retries, run_id: runId })
     await delay(500 * 2 ** (retries - 1), signal)
   }
 }
+
+export class RunDisconnectedError extends Error {}

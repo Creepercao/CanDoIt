@@ -116,9 +116,11 @@ export async function sendMessage({
   stream = false,
   onEvent = null,
   abortSignal = null,
+  resume = null,
+  onSubmitted = null,
 }) {
   if (stream && onEvent) {
-    return await streamChat({ message, chatModelId, imageModelId, videoModelId, sessionId, history, onEvent, abortSignal })
+    return await streamChat({ message, chatModelId, imageModelId, videoModelId, sessionId, history, onEvent, abortSignal, resume, onSubmitted })
   }
   const { data } = await api.post('/chat/sync', {
     message,
@@ -130,7 +132,7 @@ export async function sendMessage({
   return data
 }
 
-async function streamChat({ message, chatModelId, imageModelId, videoModelId, sessionId, history, onEvent, abortSignal }) {
+async function streamChat({ message, chatModelId, imageModelId, videoModelId, sessionId, history, onEvent, abortSignal, resume, onSubmitted }) {
   return startChatRun({
     message,
     chat_model_id: chatModelId,
@@ -138,7 +140,7 @@ async function streamChat({ message, chatModelId, imageModelId, videoModelId, se
     video_model_id: videoModelId,
     session_id: sessionId || '',
     history: (history || []).map(({ role, content }) => ({ role, content })),
-  }, onEvent, { signal: abortSignal })
+  }, onEvent, { signal: abortSignal, resume, onSubmitted })
 }
 
 
