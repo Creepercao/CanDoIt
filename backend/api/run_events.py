@@ -138,6 +138,7 @@ async def run_events(run_id: str, last_id: str = "", last_event_id: str = Header
     bus = get_event_bus()
     if await bus.status(run_id) == "unknown":
         raise HTTPException(status_code=404, detail="Run unavailable or expired")
+    incomplete = await bus.replay_may_be_incomplete(run_id, cursor)
 
     async def generate() -> AsyncGenerator[str, None]:
         try:
@@ -157,6 +158,7 @@ async def run_events(run_id: str, last_id: str = "", last_event_id: str = Header
             "Cache-Control": "no-cache",
             "Connection": "keep-alive",
             "X-Accel-Buffering": "no",
+            "X-Run-History": "partial" if incomplete else "available",
         },
     )
 

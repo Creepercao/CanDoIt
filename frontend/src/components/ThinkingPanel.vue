@@ -209,6 +209,9 @@ async function reject(item) {
       </button>
 
       <div class="p-3 space-y-3">
+        <p v-if="steps.some(s => s.type === 'history_gap')" role="status" class="text-xs text-amber-300">
+          部分早期事件可能已过期，以下进度和统计仅覆盖已收到的事件。任务结束后可查看运行历史。
+        </p>
         <CollaborationTimeline :events="collaboration" />
         <!-- ── Pending approvals (human-in-the-loop) ── -->
         <p v-if="isStreaming && store.approvalError" role="alert" class="text-xs text-amber-300">{{ store.approvalError }}</p>

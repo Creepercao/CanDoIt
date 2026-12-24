@@ -708,6 +708,9 @@ export const useChatStore = defineStore('chat', () => {
             case 'submitted':
               currentRunId.value = data.run_id
               break
+            case 'history_gap':
+              addThinkStep({ type: 'history_gap' })
+              break
             case 'plan_error':
               addThinkStep({ type: 'phase', phase: 'plan_error', message: data.reason })
               break

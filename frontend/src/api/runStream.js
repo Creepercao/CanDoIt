@@ -83,6 +83,7 @@ export async function followRun(runId, onEvent, { signal, request = fetch, delay
   let cursor = ''
   let retries = 0
   let receivedFinal = false
+  let warned = false
   while (true) {
     signal?.throwIfAborted()
     const headers = { Accept: 'text/event-stream' }
@@ -102,6 +103,10 @@ export async function followRun(runId, onEvent, { signal, request = fetch, delay
       if (!response.ok) {
         retryable = response.status >= 500 || [408, 429].includes(response.status)
         throw new Error(response.status === 404 ? '运行不存在或已过期' : '连接运行失败 ' + response.status)
+      }
+      if (!warned && response.headers.get('X-Run-History') === 'partial') {
+        warned = true
+        onEvent('history_gap', { run_id: runId })
       }
       for await (const frame of readRunFrames(response.body, resetTimeout)) {
         if (!newer(frame.id, cursor)) continue

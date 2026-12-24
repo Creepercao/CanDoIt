@@ -77,3 +77,12 @@ test('提交过程中点击停止也会撤销后台任务', async () => {
     { name: 'AbortError' })
   assert.deepEqual(calls, [['/api/runs', undefined], ['/api/runs/r/cancel', 'secret']])
 })
+
+test('超出保留窗口只提示一次，仍可收到最终回复', async () => {
+  const events = []
+  let count = 0
+  await followRun('r', e => events.push(e), { delay, request: async () =>
+    new Response(count++ ? frame(4, 'final') + frame(5, 'done') : frame(3, 'token'),
+      { headers: { 'X-Run-History': 'partial' } }) })
+  assert.deepEqual(events, ['history_gap', 'token', 'reconnecting', 'final', 'done'])
+})

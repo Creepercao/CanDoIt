@@ -140,6 +140,32 @@ def test_bus_resumes_after_last_seen_id():
     assert mid
 
 
+def test_retention_warning_does_not_hide_final(client, monkeypatch):
+    from backend.mq import bus as module
+    monkeypatch.delenv("REDIS_URL", raising=False)
+    bus = RunEventBus()
+    monkeypatch.setattr(module, "_bus", bus)
+    monkeypatch.setattr(module, "MAX_EVENTS_PER_RUN", 2)
+    ids = [_run(bus.publish("short", event)) for event in ("phase", "token", "final", "done")]
+    _run(bus.mark("short", "done"))
+    for cursor, expected in [("0-0", "partial"), (ids[0], "partial"), (ids[1], "available")]:
+        response = client.get("/api/runs/short/events", headers={"Last-Event-ID": cursor})
+        assert response.headers["X-Run-History"] == expected
+        assert "event: final" in response.text and "event: done" in response.text
+
+
+def test_redis_retention_compares_both_numeric_id_parts():
+    from unittest.mock import AsyncMock
+    bus = RunEventBus()
+    bus._redis = AsyncMock()
+    bus._redis.xinfo_stream.return_value = {
+        "first-entry": ("100-10", {}), "length": 2, "entries-added": 20,
+    }
+    assert _run(bus.replay_may_be_incomplete("r", "100-9"))
+    assert not _run(bus.replay_may_be_incomplete("r", "100-10"))
+    assert not _run(bus.replay_may_be_incomplete("r", "101-0"))
+
+
 def test_bus_status_reports_terminal_state():
     bus = RunEventBus(redis_url="")
 

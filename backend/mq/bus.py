@@ -56,7 +56,7 @@ def _status_key(run_id: str) -> str:
 class _MemoryRun:
     """Per-run in-memory stream used when Redis is unavailable."""
 
-    __slots__ = ("events", "status", "error", "wakeup", "cancel_token", "cancelled")
+    __slots__ = ("events", "status", "error", "wakeup", "cancel_token", "cancelled", "trimmed_through")
 
     def __init__(self) -> None:
         self.events: list[dict[str, Any]] = []
@@ -65,6 +65,7 @@ class _MemoryRun:
         self.wakeup = asyncio.Event()
         self.cancel_token = ""
         self.cancelled = False
+        self.trimmed_through = ""
 
 
 class RunEventBus:
@@ -170,6 +171,7 @@ class RunEventBus:
         # Trim from the front so a long run cannot grow without bound.
         overflow = len(run.events) - MAX_EVENTS_PER_RUN
         if overflow > 0:
+            run.trimmed_through = run.events[overflow - 1]["id"]
             del run.events[:overflow]
         run.wakeup.set()
         self._fan_out_local(
@@ -242,6 +244,29 @@ class RunEventBus:
             return bool(await self._redis.exists(f"run:cancel:{run_id}"))
         run = self._memory.get(run_id)
         return bool(run and run.cancelled)
+
+    async def replay_may_be_incomplete(self, run_id: str, cursor: str) -> bool:
+        """Warn on a resume outside retention, but still serve the remaining tail."""
+        if self._redis is not None:
+            try:
+                key = _events_key(run_id)
+                if not await self._redis.exists(key):
+                    return False  # Submitted, no events yet.
+                info = await self._redis.xinfo_stream(key)
+                first = info.get("first-entry")
+                length = info.get("length", 0)
+                added = info.get("entries-added")
+                trimmed = added > length if added is not None else length >= MAX_EVENTS_PER_RUN
+                if not trimmed or not first:
+                    return False
+                # Redis IDs are not contiguous. An older cursor might be the
+                # last discarded entry, so report a possible gap conservatively.
+                return tuple(map(int, cursor.split("-"))) < tuple(map(int, first[0].split("-")))
+            except Exception:
+                logger.warning("Could not check stream retention for %s", run_id)
+                return True
+        run = self._memory.get(run_id)
+        return bool(run and run.trimmed_through and _mem_id_after(run.trimmed_through, cursor))
 
     async def latest_id(self, run_id: str) -> str:
         """Id of the newest event, or ``""`` when the run has none."""
