@@ -44,6 +44,11 @@ services:
     environment:
       - REDIS_URL=redis://redis:6379/0
       - SUPPORT_INTENT_MODEL=${SUPPORT_INTENT_MODEL:-}
+      # Only the API serves the public Agent Card and accepts inbound calls.
+      - A2A_PUBLIC_URL
+      - A2A_TOKEN
+      - A2A_REMOTE_URL
+      - A2A_REMOTE_TOKEN
       # Dispatch runs to the worker; set to "inline" to run everything here.
       - MQ_BACKEND=${MQ_BACKEND:-celery}
       - CELERY_BROKER_URL=amqp://guest:guest@rabbitmq:5672//
@@ -87,6 +92,8 @@ services:
     environment:
       - REDIS_URL=redis://redis:6379/0
       - MQ_BACKEND=celery
+      - A2A_REMOTE_URL
+      - A2A_REMOTE_TOKEN
       - CELERY_BROKER_URL=amqp://guest:guest@rabbitmq:5672//
       - CELERY_RESULT_BACKEND=redis://redis:6379/1
       - AGENT_CHECKPOINT_BACKEND=sqlite

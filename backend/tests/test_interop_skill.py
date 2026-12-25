@@ -45,3 +45,33 @@ def test_remote_worker_sends_only_the_task_and_maps_reviewable_output(monkeypatc
         await store.close()
 
     asyncio.run(check())
+
+
+def test_graph_dispatches_registered_remote_worker(monkeypatch, safety_env, fake_skills):
+    from types import SimpleNamespace
+    from backend.agents import graph_flow, orchestrator
+
+    monkeypatch.setenv("AGENT_MEMORY", "0")
+    monkeypatch.setenv("AGENT_MAX_REPLANS", "0")
+    monkeypatch.setenv("A2A_REMOTE_URL", "https://peer.example")
+    monkeypatch.setenv("A2A_REMOTE_TOKEN", "x" * 32)
+    seen = []
+
+    async def ask(self, text):
+        seen.append(text)
+        return "查询结果"
+
+    async def plan(_):
+        return SimpleNamespace(content='{"plan":[{"step":1,"agent":"remote_a2a","prompt":"商品规格"}]}')
+
+    monkeypatch.setattr(RemoteAgent, "ask", ask)
+    monkeypatch.setattr(orchestrator, "create_chat_model", lambda **kw: SimpleNamespace(ainvoke=plan))
+    fake_skills.register(build_skill())
+    state = orchestrator.make_initial_state(user_request="请询问远程助手商品规格")
+    try:
+        result = asyncio.run(graph_flow.compile_graph().ainvoke(state))
+        assert seen == ["商品规格"]
+        assert result["_task_status"]["remote_a2a:1"] == "succeeded"
+        assert result["skill_outputs"]["remote_a2a"] == [{"text": "查询结果"}]
+    finally:
+        graph_flow.release_reviewer(state["run_id"])
