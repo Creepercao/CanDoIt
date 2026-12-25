@@ -368,6 +368,7 @@ Agent 安全层是编排循环的旁路守卫，不改变 Wave 调度语义：
 | 自主协作 V2.0 | 由模型按当前分支的证据决定补查、委派、修订、提交或报告缺口 | `AGENT_A2A_AUTONOMY`、`AGENT_A2A_MAX_ROUNDS` |
 | 协作治理 V3.0 | 限制通信和模型开销，处理重复投递、循环等待与中断 | `AGENT_A2A_ROUTES`、`AGENT_MAX_TOKENS`、`AGENT_MAX_COST_USD` |
 | 协作可视化 V4.0 | 查看实时协作拓扑，在运行历史按任务回放 | 沿用本地 A2A 配置 |
+| 外部互操作 V5.0 | A2A 1.0 JSON-RPC 文本问答，支持发现、任务查询与取消 | `A2A_PUBLIC_URL`、`A2A_REMOTE_URL`，默认关闭 |
 | 自我纠错重试 | 产出不可用时重跑任务；瞬时失败（429/5xx/超时/连接）指数退避后原样重试，语义失败（空产出/报错）把原因追加到任务提示词让 agent 自己修 | `AGENT_TASK_MAX_ATTEMPTS`、`AGENT_MAX_RETRIES` |
 | 增量重规划 | 目标确认发现缺口时，让 supervisor 基于「已执行步骤 + 失败原因 + 已产出物 + 缺口」重新规划**剩余**步骤，模型不可用时回退到按缺口补齐 | `AGENT_LLM_REPLAN`、`AGENT_MAX_REPLANS` |
 | 多跳研究 | 检索 → 缺口分析 → 再检索；已搜查询不重复，空轮改为换问法；来源编号并要求 `[n]` 引用 | `AGENT_RESEARCH_MAX_HOPS` |
@@ -387,7 +388,7 @@ Agent 安全层是编排循环的旁路守卫，不改变 Wave 调度语义：
 
 #### 本地 A2A V1.0
 
-默认开启。每个 DAG 任务使用独立的内存队列，可以请求已完成上游工作的 Agent。通信本身无需额外服务，模型和搜索仍使用项目原有配置。此版本使用项目内部消息格式，未提供官方 A2A 网络端点。
+默认开启。每个 DAG 任务使用独立的内存队列，可以请求已完成上游工作的 Agent。通信本身无需额外服务，模型和搜索仍使用项目原有配置。本地总线使用项目内部消息格式，外部网络端点由 V5.0 适配器单独启用。
 
 - V1.0 规则模式下，Research 已执行但没有可用文本或结构化数据时，Analyst 可以再请求一次调研。补查跳过旧缓存。
 - 规则模式下，Chart 有调研文本、缺少图表数据，且分析结果为空或全部报错时，它可以委派 Analyst 提取数据。已有可用数据时直接绘图。
@@ -460,6 +461,32 @@ if ctx and ctx.discover("research"):
 **代码执行的隔离边界**（重要）：临时工作目录、环境变量白名单（provider 凭据不会出现在子进程里）、`python -I` 隔离模式、墙钟超时、输出上限，POSIX 上还有 CPU/内存/进程数 rlimit，并且执行前会用注入规则扫描源码。这**不是容器级隔离**；若对模型产出的代码不放心，设 `AGENT_CODE_EXEC=0` 关闭，或把后端整体跑在容器里。
 
 **记忆的信任分级**：研究结论写错会静默污染后续所有回答，因此 `conclusion` 类记忆一律先进 `pending`，需在「🧠 记忆」选项卡确认后才参与召回；`fact` / `preference` 则自动生效。含密钥、密码等凭据的内容一律拒收。
+
+#### 外部 A2A V5.0
+
+平台版本 V5.0 实现 [A2A 1.0](https://a2a-protocol.org/latest/specification/) 的 JSON-RPC 文本子集。收发两端独立启用。未配置时不发布名片，也不注册远程技能，本地协作保持原有路径。使用 Python 3.11 及以上版本。
+
+| 用途 | 环境变量 | 生效范围 |
+|---|---|---|
+| 接收外部问题 | `A2A_PUBLIC_URL`、`A2A_TOKEN` | API，单进程、单一可信对端 |
+| 询问远程助手 | `A2A_REMOTE_URL`、`A2A_REMOTE_TOKEN` | API 和 Celery Worker，通过 `remote_a2a` 技能执行 |
+
+地址填写服务源站，例如 `https://agent.example.com`，不附加路径。只有本机回环地址允许 HTTP。两端分别使用随机生成的 Bearer 令牌，至少 24 个可打印 ASCII 字符，不含空格。通过环境注入，变更后重启对应服务。Compose 已透传这些变量。发布到外部时仅代理以下两个后端路径，其他管理接口保持私有。
+
+- `GET /.well-known/agent-card.json` 公开技能、接口地址和鉴权方式。
+- `POST /a2a` 使用 `Authorization: Bearer <令牌>` 与 `A2A-Version: 1.0`。支持 `SendMessage`、`GetTask` 和 `CancelTask`。传入 `configuration.returnImmediately=true` 后可用 `result.task.id` 查询或取消，否则等待任务结束。
+
+仅接收单轮纯文本问题，最多 1000 字。按现有演示店铺的生效日期查询已发布的商品规格、赠品和退换规则，默认网页渠道、舒缓面霜。不会读取顾客会话、授权订单查询或提交售后。相同消息编号和内容复用任务。入站任务 15 秒超时，进程内最多保留 256 条，终态保留 15 分钟，进程重启后失效。当前未支持流式对外响应、文件、推送通知和多租户。
+
+远程技能仅发送当前任务的提示文本，发现阶段不发送令牌，只调用同源接口，拒绝重定向。启用前确认对端可信并允许问题文本外发。凭据检测覆盖常见格式，无法识别所有个人信息。远程请求默认 30 秒超时，取得任务编号后若超时或本地取消，会额外尝试最多 2 秒通知对端取消。返回的文本产物进入 `skill_outputs.remote_a2a`。
+
+**官方 SDK 联测**使用两个独立进程和本机随机端口。主项目继续使用锁定的依赖，官方 SDK 只安装在测试目录。安装后可离线重复验收，无需真实令牌、模型或消息队列。仓库根目录下的 PowerShell 示例为
+
+```powershell
+python -m pip install --target temp/a2a-interop a2a-sdk==1.4.1
+$env:A2A_SDK_PATH = "temp/a2a-interop"
+python -m backend.tools.verify_a2a
+```
 
 ### 3.8 运行历史与记忆 API
 
