@@ -65,7 +65,7 @@ async def dispatch_run(run_id: str, payload: dict[str, Any]) -> str | None:
     if mq_backend() != "celery":
         return None
 
-    if not _shared_bus_available():
+    if not _shared_bus_available() or payload.get("_dispatch_backend") == "memory":
         logger.error(
             "MQ_BACKEND=celery needs REDIS_URL so the worker's events reach the "
             "API; running run %s inline instead",

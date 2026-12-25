@@ -36,3 +36,44 @@ def test_forgotten_ticket_cannot_start_a_reused_id(bus):
         assert await bus.take_dispatch("one", current)
 
     asyncio.run(check())
+
+
+def test_duplicate_cannot_cancel_or_save_over_owner(bus, monkeypatch):
+    from backend.api import run_events
+    from backend.mq import worker
+
+    monkeypatch.setattr("backend.mq.bus._bus", bus)
+    saved, jobs = [], []
+    monkeypatch.setattr("backend.observability.save_run", saved.append)
+
+    async def dispatch(run_id, state):
+        jobs.append(state)
+        return "task"
+
+    monkeypatch.setattr(run_events, "dispatch_run", dispatch)
+
+    async def check():
+        result = await run_events.create_run(run_events.AsyncRunRequest(message="test"))
+        job, = jobs
+        assert result["cancel_token"] not in str(job)
+        assert job["_dispatch_id"] not in str(result)
+        assert await bus.request_cancel(result["run_id"], result["cancel_token"])
+        first, second = await asyncio.gather(worker.run_in_worker(job), worker.run_in_worker(job))
+        assert {first["terminal"], second["terminal"]} == {"cancelled", "duplicate"}
+        assert len(saved) == 1 and job["_dispatch_id"] not in str(saved)
+        assert await bus.status(result["run_id"]) == "cancelled"
+
+    asyncio.run(check())
+
+
+def test_invalid_envelope_and_mismatched_storage_are_rejected(bus, monkeypatch):
+    from backend.mq import celery_app, worker
+
+    monkeypatch.setattr("backend.mq.bus._bus", bus)
+    with pytest.raises(ValueError):
+        celery_app.execute_run.run("one", {"run_id": "other", "_dispatch_id": "test"})
+    with pytest.raises(ValueError):
+        celery_app.execute_run.run("one", {"run_id": "one"})
+    with pytest.raises(RuntimeError, match="storage"):
+        asyncio.run(worker.run_in_worker(dict(run_id="one", _dispatch_id="test", _dispatch_backend="redis")))
+    assert asyncio.run(bus.status("one")) == "unknown"

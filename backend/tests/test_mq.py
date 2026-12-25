@@ -461,6 +461,8 @@ def test_celery_task_drives_a_run_eagerly(monkeypatch, safety_env, fake_skills):
         state["_skip_synthesizer"] = True
         run_id = state["run_id"]
 
+        _, state["_dispatch_id"] = _run(bus.prepare_run(run_id))
+        state["_dispatch_backend"] = bus.backend
         result = ca.execute_run.apply(args=[run_id, state]).get()
 
         assert result["run_id"] == run_id
@@ -514,6 +516,8 @@ def test_worker_does_not_double_emit_terminal_frames(
         state = orchestrator.make_initial_state(user_request="你好", chat_model_id="m")
         run_id = state["run_id"]
 
+        _, state["_dispatch_id"] = _run(bus.prepare_run(run_id))
+        state["_dispatch_backend"] = bus.backend
         result = ca.execute_run.apply(args=[run_id, state]).get()
 
         assert result["terminal"] == "graph"

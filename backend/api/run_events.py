@@ -83,8 +83,15 @@ async def create_run(req: AsyncRunRequest):
         raise HTTPException(status_code=500, detail="run id allocation failed")
 
     bus = get_event_bus()
-    cancel_token = await bus.enable_cancel(run_id)
-    await bus.mark(run_id, "running")
+    try:
+        reservation = await bus.prepare_run(run_id)
+    except Exception as exc:
+        logger.exception("Could not reserve run %s", run_id)
+        raise HTTPException(status_code=503, detail="Run storage unavailable") from exc
+    if reservation is None:
+        raise HTTPException(status_code=409, detail="Run already exists")
+    cancel_token, state["_dispatch_id"] = reservation
+    state["_dispatch_backend"] = bus.backend
 
     task_id = await dispatch_run(run_id, state)
     if task_id is None:

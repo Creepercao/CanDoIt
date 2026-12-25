@@ -35,6 +35,15 @@ async def run_in_worker(payload: dict) -> dict:
 
     bus = get_event_bus()
     run_id = payload.get("run_id", "")
+    # Direct graph callers use RunClaim. API jobs additionally arbitrate
+    # cancellation, trace writes and synthesis before creating a trace.
+    if "_dispatch_id" in payload or "_dispatch_backend" in payload:
+        payload = dict(payload)
+        ticket = payload.pop("_dispatch_id", "")
+        if payload.pop("_dispatch_backend", None) != bus.backend:
+            raise RuntimeError("Worker run storage does not match dispatcher")
+        if not await bus.take_dispatch(run_id, ticket):
+            return {"run_id": run_id, "terminal": "duplicate"}
     result = {}
     trace = None
     try:

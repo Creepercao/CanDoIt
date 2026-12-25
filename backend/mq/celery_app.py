@@ -42,5 +42,7 @@ def execute_run(self, run_id: str, payload: dict) -> dict:
     """Celery task: drive one run to completion inside the worker."""
     from backend.mq.worker import run_sync
 
+    if not run_id or payload.get("run_id") != run_id or not payload.get("_dispatch_id"):
+        raise ValueError("Invalid run dispatch envelope")
     logger.info("Worker picked up run %s (task %s)", run_id, self.request.id)
     return run_sync(payload)
