@@ -617,7 +617,20 @@ Compose 会启动：
 
 > `MQ_BACKEND=celery` 依赖 **共享的 `REDIS_URL`**：worker 发布事件、API 进程订阅事件，两者必须是同一个 Redis。没配 `REDIS_URL` 时本条运行会自动退回 inline（否则表现为「提交后一直没有反应」）。
 
-想跳过 broker、让后端自己跑图，设 `MQ_BACKEND=inline` 即可：
+想跳过 broker、让后端自己跑图，设 `MQ_BACKEND=inline` 即可。
+
+**异步任务的重复投递保护**
+
+提交时 API 原子创建状态、取消令牌和一次性执行凭据。API 只向提交者返回取消令牌。Worker 和投递失败后的内联任务共用执行凭据，只有领取成功的一方会进入工作流、处理取消和写入历史。状态接口的 `dispatch_pending` 为真时任务还在等待领取，查询失败时该字段为 `null`。
+
+Redis 预留失败时 API 返回 503。凭据过期或领取后进程崩溃时，重复投递不会自动接管，请先核实外部操作再决定是否新建任务。保护范围是同一个运行 ID，重新提交请求会产生新 ID。升级前先排空旧队列，旧消息缺少执行凭据，新 Worker 会拒绝执行。
+
+**跨进程验收**
+
+在仓库根目录运行以下任一命令。脚本使用临时目录和随机队列，用固定工作流验证跨进程审批、重复决定拒绝、取消清理、历史记录和 SSE 续读，不调用模型。
+
+- `python -m backend.tools.verify_run_queue --simulate` 使用本机回环地址上的模拟 Redis，需额外安装 `fakeredis==2.42.0`。模拟模式使用 Redis 协议投递消息。
+- `python -m backend.tools.verify_run_queue --live` 读取专用测试环境的 `REDIS_URL` 和 `CELERY_BROKER_URL`，分别连接 Redis 和 RabbitMQ。脚本自行启动测试 Worker，请勿指向生产服务。
 
 `./outputs`、Skill 包目录和 Provider 配置会挂载进容器。升级时可执行：
 
