@@ -627,7 +627,7 @@ Redis 预留失败时 API 返回 503。凭据过期或领取后进程崩溃时�
 
 **跨进程验收**
 
-在仓库根目录运行以下任一命令。脚本使用临时目录和随机队列，用固定工作流验证跨进程审批、重复决定拒绝、取消清理、历史记录和 SSE 续读，不调用模型。
+在仓库根目录运行以下任一命令。脚本使用临时目录，向两个随机队列投递同一任务，分别由两个独立 Celery Worker 消费。一个进程等待审批，另一个进程必须明确拒绝重复执行。脚本还验证重复决定拒绝、取消清理、历史记录和 SSE 续读，全程使用固定工作流，不调用模型。
 
 - `python -m backend.tools.verify_run_queue --simulate` 使用本机回环地址上的模拟 Redis，需额外安装 `fakeredis==2.42.0`。模拟模式使用 Redis 协议投递消息。
 - `python -m backend.tools.verify_run_queue --live` 读取专用测试环境的 `REDIS_URL` 和 `CELERY_BROKER_URL`，分别连接 Redis 和 RabbitMQ。脚本自行启动测试 Worker，请勿指向生产服务。

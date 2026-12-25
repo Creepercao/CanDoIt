@@ -46,9 +46,12 @@ def configure():
 
     backend.api.OUTPUTS_DIR = Path(os.environ["PROBE_DIR"])
     name = os.environ["PROBE_QUEUE"]
-    queue = Queue(name, Exchange(name, durable=False, auto_delete=True),
-                  routing_key=name, durable=False, auto_delete=True)
-    app.conf.update(task_default_queue=name, task_queues=[queue],
+    queues = [
+        Queue(key, Exchange(key, durable=False, auto_delete=True),
+              routing_key=key, durable=False, auto_delete=True)
+        for key in (name, name + "_copy")
+    ]
+    app.conf.update(task_default_queue=name, task_queues=queues,
                     worker_enable_remote_control=False, task_ignore_result=True,
                     worker_send_task_events=False)
     return app
@@ -61,6 +64,9 @@ async def graph(payload, labels):
 
     store = get_approval_store()
     rid = payload["run_id"]
+    assert "_dispatch_id" not in payload
+    # A second graph invocation is a failure even if the final replies match.
+    marker(rid, "owner").touch(exist_ok=False)
     aid = "approval_" + rid
     await store.register(aid, {"approval_id": aid, "run_id": rid})
     try:
@@ -80,22 +86,36 @@ async def graph(payload, labels):
     yield {"event": "_agent_loop_done", "data": {"state": dict(payload, final_response="OK")}}
 
 
-def serve():
+def marker(rid, kind):
+    return Path(os.environ["PROBE_DIR"]) / f"{rid}.{kind}"
+
+
+def serve(role):
     app = configure()
     from backend.agents import runner
     from backend.mq import worker
 
+    original = worker.run_in_worker
+
+    async def observed(payload):
+        result = await original(payload)
+        if result.get("terminal") == "duplicate":
+            marker(payload["run_id"], "duplicate").touch(exist_ok=False)
+        return result
+
+    worker.run_in_worker = observed
     worker.bootstrap = lambda: None
     runner.stream_run = graph
-    app.worker_main(["worker", "-Q", os.environ["PROBE_QUEUE"], "--pool=solo",
+    queue = os.environ["PROBE_QUEUE"] + ("_copy" if role == "copy" else "")
+    app.worker_main(["worker", "-Q", queue, "-n", queue + "@%h", "--pool=solo",
                      "--concurrency=1", "--without-gossip", "--without-mingle",
                      "--without-heartbeat", "--loglevel=WARNING"])
 
 
 @contextmanager
-def process():
+def process(role):
     child = subprocess.Popen(
-        [sys.executable, "-m", "backend.tools.verify_run_queue", "--worker"],
+        [sys.executable, "-m", "backend.tools.verify_run_queue", "--worker", role],
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     try:
@@ -124,6 +144,13 @@ async def scenario(cancel):
         assert result["mode"] == "celery", "Unexpected inline fallback"
         while not any(p.get("run_id") == rid for p in await store.pending()):
             await asyncio.sleep(0.1)
+        # Hold the owner in approval until the other process has actually
+        # rejected its copy. A missing delivery must not count as a pass.
+        while not marker(rid, "duplicate").exists():
+            if await bus.status(rid) != "running":
+                raise AssertionError("Owner status changed during duplicate delivery")
+            await asyncio.sleep(0.1)
+        assert marker(rid, "owner").exists() and get_run(rid) is None
         assert (await api.run_status(rid))["dispatch_pending"] is False
         if cancel:
             await api.cancel_run(rid, result["cancel_token"])
@@ -157,11 +184,35 @@ async def scenario(cancel):
         await bus.forget(rid)
 
 
+async def race_reservations():
+    """Exercise concurrent Redis clients even if Worker startup is staggered."""
+    from backend.mq.bus import CONTROL_TTL, RunEventBus
+
+    rid = "probe_" + uuid.uuid4().hex
+    clients = [RunEventBus() for _ in range(8)]
+    try:
+        assert all(client.backend == "redis" for client in clients)
+        results = await asyncio.gather(*(client.prepare_run(rid) for client in clients))
+        (token, ticket), = [pair for pair in results if pair]
+        redis = clients[0]._redis
+        await redis.expire(f"run:control:{rid}", 30)
+        assert not await clients[1].take_dispatch(rid, token)
+        winners = await asyncio.gather(*(client.take_dispatch(rid, ticket) for client in clients))
+        assert sum(winners) == 1
+        assert await redis.ttl(f"run:control:{rid}") >= CONTROL_TTL - 5
+        assert await clients[1].request_cancel(rid, token)
+        print("PASS concurrent reservation, claim and token renewal", flush=True)
+    finally:
+        await clients[0].forget(rid)
+        await asyncio.gather(*(client.close() for client in clients))
+
+
 async def verify():
     from backend.api import run_events as api
     from backend.mq.bus import worker_bus
     from backend.mq.decisions import worker_approvals
     from backend.mq.dispatch import dispatch_run
+    from backend.mq.celery_app import execute_run
 
     async def require_queue(rid, payload):
         task_id = await dispatch_run(rid, payload)
@@ -170,13 +221,18 @@ async def verify():
             from backend.mq import get_event_bus
             await get_event_bus().forget(rid)
             raise RuntimeError("Test queue unavailable")
+        # Independent queues force distinct consumers even with prefetch.
+        await asyncio.to_thread(execute_run.apply_async, args=(rid, payload),
+                                queue=os.environ["PROBE_QUEUE"] + "_copy")
         return task_id
 
     api.dispatch_run = require_queue
+    await asyncio.wait_for(race_reservations(), timeout=20)
     async with worker_bus(), worker_approvals():
         for cancel in (False, True):
             await asyncio.wait_for(scenario(cancel), timeout=60)
-            print("PASS cancellation" if cancel else "PASS approval, history and SSE resume", flush=True)
+            print("PASS duplicate delivery and cancellation" if cancel else
+                  "PASS duplicate delivery, approval, history and SSE resume", flush=True)
 
 
 def main():
@@ -184,12 +240,12 @@ def main():
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--simulate", action="store_true", help="Use local fakeredis TCP services")
     mode.add_argument("--live", action="store_true", help="Use dedicated test Redis and RabbitMQ")
-    mode.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)
+    mode.add_argument("--worker", choices=("original", "copy"), help=argparse.SUPPRESS)
     args = parser.parse_args()
     if not __debug__:
         raise SystemExit("Run without -O to enable checks")
     if args.worker:
-        serve()
+        serve(args.worker)
         return
     with tempfile.TemporaryDirectory() as directory, services(args.simulate):
         os.environ.update(MQ_BACKEND="celery", AGENT_CHECKPOINT_BACKEND="memory",
@@ -197,7 +253,7 @@ def main():
                           PROBE_QUEUE="probe_" + uuid.uuid4().hex)
         app = configure()
         try:
-            with process():
+            with process("original"), process("copy"):
                 asyncio.run(verify())
         finally:
             app.close()
