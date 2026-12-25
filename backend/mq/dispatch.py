@@ -17,6 +17,7 @@ the application from starting or the tests from passing.
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 from typing import Any
@@ -80,7 +81,9 @@ async def dispatch_run(run_id: str, payload: dict[str, Any]) -> str | None:
         return None
 
     try:
-        task = execute_run.delay(run_id, payload)
+        # Connecting and retrying publication are synchronous. Keep SSE,
+        # approvals and cancellations responsive during a broker outage.
+        task = await asyncio.to_thread(execute_run.delay, run_id, payload)
         logger.info("Dispatched run %s to Celery (task %s)", run_id, task.id)
         return task.id
     except Exception as exc:

@@ -77,3 +77,42 @@ def test_invalid_envelope_and_mismatched_storage_are_rejected(bus, monkeypatch):
     with pytest.raises(RuntimeError, match="storage"):
         asyncio.run(worker.run_in_worker(dict(run_id="one", _dispatch_id="test", _dispatch_backend="redis")))
     assert asyncio.run(bus.status("one")) == "unknown"
+
+
+def test_lost_publish_ack_does_not_block_loop_or_repeat_work(bus, monkeypatch):
+    import threading
+    import backend.mq.celery_app as celery
+    from backend.mq import dispatch, worker
+
+    monkeypatch.setenv("MQ_BACKEND", "celery")
+    monkeypatch.setattr(dispatch, "_shared_bus_available", lambda: True)
+    monkeypatch.setattr("backend.mq.bus._bus", bus)
+    accepted, calls, traces = [], [], []
+    monkeypatch.setattr("backend.observability.save_run", traces.append)
+
+    def publish(run_id, payload):
+        accepted.append((threading.get_ident(), dict(payload)))
+        raise TimeoutError("ack lost")
+
+    async def drive(payload, bus, run_id, trace):
+        calls.append(payload)
+        await bus.mark(run_id, "done")
+        return {"terminal": "graph"}
+
+    monkeypatch.setattr(celery.execute_run, "delay", publish)
+    monkeypatch.setattr(worker, "_drive", drive)
+
+    async def check():
+        _, ticket = await bus.prepare_run("one")
+        job = dict(run_id="one", _dispatch_id=ticket, _dispatch_backend="redis")
+        # Both consumers share this in-process stand-in for the Redis bus.
+        monkeypatch.setattr(RunEventBus, "backend", property(lambda self: "redis"))
+        assert await dispatch.dispatch_run("one", job) is None
+        (publisher_thread, delivered), = accepted
+        assert publisher_thread != threading.get_ident()
+        results = await asyncio.gather(worker.run_in_worker(job), worker.run_in_worker(delivered))
+        assert {r["terminal"] for r in results} == {"graph", "duplicate"}
+        assert calls == [{"run_id": "one"}]
+        assert len(traces) == 1 and await bus.status("one") == "done"
+
+    asyncio.run(check())
