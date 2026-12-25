@@ -60,6 +60,7 @@ def configure():
 async def graph(payload, labels):
     """Use real approvals and collaboration events without any model calls."""
     from backend.agents.a2a import AgentCard, LocalBus
+    from backend.mq import get_event_bus
     from backend.mq.decisions import get_approval_store
 
     store = get_approval_store()
@@ -68,6 +69,7 @@ async def graph(payload, labels):
     # A second graph invocation is a failure even if the final replies match.
     marker(rid, "owner").touch(exist_ok=False)
     aid = "approval_" + rid
+    await get_event_bus().publish(rid, "approval_required", {"approval_id": aid})
     await store.register(aid, {"approval_id": aid, "run_id": rid})
     try:
         decision = await store.wait(aid, timeout=45)
@@ -152,6 +154,15 @@ async def scenario(cancel):
             await asyncio.sleep(0.1)
         assert marker(rid, "owner").exists() and get_run(rid) is None
         assert (await api.run_status(rid))["dispatch_pending"] is False
+        # Drop the original stream while the worker is still paused. Resume
+        # from the actual received cursor, even if the initial query is stale.
+        initial = await api.run_events(rid, last_event_id="")
+        try:
+            frame = await anext(initial.body_iterator)
+            assert "event: approval_required" in frame and aid in frame
+            cursor = frame.splitlines()[0].removeprefix("id: ")
+        finally:
+            await initial.body_iterator.aclose()
         if cancel:
             await api.cancel_run(rid, result["cancel_token"])
         else:
@@ -169,14 +180,15 @@ async def scenario(cancel):
                 raise AssertionError("Worker reported an error")
             await asyncio.sleep(0.1)
         assert not any(p.get("run_id") == rid for p in await store.pending())
+        events = [item async for item in bus.stream(rid) if "id" in item]
+        assert events[0]["id"] == cursor
         if cancel:
             assert get_run(rid)["status"] == "cancelled"
-            return
-
-        events = [item async for item in bus.stream(rid) if "id" in item]
-        assert [item["event"] for item in events] == ["a2a"] * 3 + ["final", "done"]
-        assert get_run(rid)["collaboration_events"] == [item["data"] for item in events[:3]]
-        response = await api.run_events(rid, last_id="0-0", last_event_id=events[0]["id"])
+            assert [item["event"] for item in events[1:]] == ["error"]
+        else:
+            assert [item["event"] for item in events[1:]] == ["a2a"] * 3 + ["final", "done"]
+            assert get_run(rid)["collaboration_events"] == [item["data"] for item in events[1:4]]
+        response = await api.run_events(rid, last_id="0-0", last_event_id=cursor)
         frames = [frame async for frame in response.body_iterator if frame.startswith("id: ")]
         assert [frame.splitlines()[0] for frame in frames] == ["id: " + e["id"] for e in events[1:]]
     finally:
