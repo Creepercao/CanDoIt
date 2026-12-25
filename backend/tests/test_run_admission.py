@@ -38,6 +38,42 @@ def test_forgotten_ticket_cannot_start_a_reused_id(bus):
     asyncio.run(check())
 
 
+def test_status_distinguishes_queue_wait_without_disclosing_tokens(bus, monkeypatch):
+    from backend.api.run_events import run_status
+
+    monkeypatch.setattr("backend.mq.bus._bus", bus)
+
+    async def check():
+        token, ticket = await bus.prepare_run("queued")
+        pending = await run_status("queued")
+        assert pending["status"] == "running" and pending["dispatch_pending"] is True
+        assert token not in str(pending) and ticket not in str(pending)
+        assert await bus.take_dispatch("queued", ticket)
+        assert (await run_status("queued"))["dispatch_pending"] is False
+        await bus.mark("queued", "done")
+        assert (await run_status("queued"))["dispatch_pending"] is False
+
+    asyncio.run(check())
+
+
+def test_reservation_failure_never_falls_back_to_local_execution(bus, monkeypatch):
+    from fastapi import HTTPException
+    from backend.api import run_events
+
+    class Unavailable:
+        def pipeline(self):
+            raise ConnectionError("offline")
+
+    monkeypatch.setattr("backend.mq.bus._bus", bus)
+    monkeypatch.setattr(bus, "_redis", Unavailable())
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(run_events.create_run(run_events.AsyncRunRequest(message="test")))
+    assert error.value.status_code == 503
+    with pytest.raises(ConnectionError):
+        asyncio.run(bus.take_dispatch("one", "ticket"))
+    assert not bus._memory
+
+
 def test_duplicate_cannot_cancel_or_save_over_owner(bus, monkeypatch):
     from backend.api import run_events
     from backend.mq import worker

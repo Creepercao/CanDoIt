@@ -41,7 +41,7 @@ TERMINAL_STATUSES = frozenset({"done", "error", "cancelled"})
 
 # How long a finished run's stream is kept for late reconnects.
 RUN_TTL_SECONDS = int(os.environ.get("MQ_RUN_TTL_SECONDS", "3600"))
-CONTROL_TTL = max(RUN_TTL_SECONDS, int(os.environ.get("MQ_TASK_TIME_LIMIT", "7200")))
+CONTROL_TTL = max(RUN_TTL_SECONDS, 7200, int(os.environ.get("MQ_TASK_TIME_LIMIT", "7200")))
 
 # Hard cap on stored events per run, so a runaway run cannot fill Redis.
 MAX_EVENTS_PER_RUN = int(os.environ.get("MQ_MAX_EVENTS_PER_RUN", "5000"))
@@ -265,13 +265,28 @@ class RunEventBus:
                 return False
             pipe.multi()
             pipe.delete(key)
+            # Time spent in the queue must not shorten the cancellation window.
+            pipe.expire(f"run:control:{run_id}", CONTROL_TTL)
+            pipe.expire(f"run:cancel:{run_id}", CONTROL_TTL)
+            pipe.expire(_status_key(run_id), CONTROL_TTL)
             try:
-                deleted, = await pipe.execute()
+                deleted, *_ = await pipe.execute()
                 return bool(deleted)
             except WatchError:
                 if await self._redis.get(key) != dispatch_id:
                     return False
                 raise
+
+    async def dispatch_pending(self, run_id: str) -> bool | None:
+        """Expose queue wait without returning the private ticket."""
+        if self._redis is None:
+            run = self._memory.get(run_id)
+            return bool(run and run.dispatch_id)
+        try:
+            return bool(await self._redis.exists(f"run:dispatch:{run_id}"))
+        except Exception:
+            logger.warning("Dispatch state unavailable for %s", run_id)
+            return None
 
     async def enable_cancel(self, run_id: str) -> str:
         """Only the submitter receives the token. Keep it out of replay and traces."""

@@ -177,6 +177,7 @@ async def run_status(run_id: str):
     return {
         "run_id": run_id,
         "status": await bus.status(run_id),
+        "dispatch_pending": await bus.dispatch_pending(run_id),
         "latest_event_id": await bus.latest_id(run_id),
         "backend": bus.backend,
     }
