@@ -1,0 +1,111 @@
+"""A2A 1.0 JSON-RPC subset for a single trusted peer."""
+import asyncio
+import json
+import os
+import secrets
+
+from fastapi import HTTPException, Request
+
+from .config import CARD_PATH, credential, origin
+from .tasks import RpcError, TaskStore
+
+
+def agent_card(base):
+    return {
+        "name": "CanDoIt 客服规则助手", "version": "1.0.0",
+        "description": "查询演示店铺已发布规则，默认商品为舒缓面霜，渠道为网页。不操作订单。",
+        "supportedInterfaces": [{"url": base + "/a2a", "protocolBinding": "JSONRPC",
+                                 "protocolVersion": "1.0"}],
+        "securitySchemes": {"bearer": {"httpAuthSecurityScheme": {"scheme": "bearer"}}},
+        "securityRequirements": [{"schemes": {"bearer": {}}}],
+        "capabilities": {"streaming": False, "pushNotifications": False},
+        "defaultInputModes": ["text/plain"], "defaultOutputModes": ["text/plain"],
+        "skills": [{"id": "policy", "name": "店铺规则查询", "tags": ["客服", "商品"],
+                    "description": "查询规格、活动赠品和退换规则", "examples": ["舒缓面霜多少克？"]}],
+    }
+
+
+def _string(value, limit=256):
+    if not isinstance(value, str) or not value.strip() or len(value) > limit:
+        raise RpcError(-32602, "Invalid text or identifier")
+    return value
+
+
+async def invoke(store, method, params):
+    if not isinstance(params, dict):
+        raise RpcError(-32602, "Expected object parameters")
+    if method == "GetTask":
+        return store.get(_string(params.get("id"))).task
+    if method == "CancelTask":
+        return store.cancel(_string(params.get("id")))
+    if method != "SendMessage":
+        raise RpcError(-32601, "Method not found")
+
+    msg, config = params.get("message"), params.get("configuration", {})
+    if not isinstance(msg, dict) or not isinstance(config, dict) or msg.get("role") != "ROLE_USER":
+        raise RpcError(-32602, "Expected a user message")
+    if msg.get("taskId") or msg.get("referenceTaskIds"):
+        raise RpcError(-32004, "Only new, independent questions are supported")
+    if "taskPushNotificationConfig" in config:
+        raise RpcError(-32003, "Push notifications are not supported")
+    immediate = config.get("returnImmediately", False)
+    modes = config.get("acceptedOutputModes", [])
+    if not isinstance(immediate, bool) or not isinstance(modes, list):
+        raise RpcError(-32602, "Invalid configuration")
+    if modes and "text/plain" not in modes:
+        raise RpcError(-32005, "Only text/plain is supported")
+    parts = msg.get("parts")
+    if not isinstance(parts, list) or not 1 <= len(parts) <= 16:
+        raise RpcError(-32602, "Expected message parts")
+    for part in parts:
+        if (not isinstance(part, dict) or set(part) - {"text", "mediaType", "metadata"}
+                or part.get("mediaType", "text/plain") != "text/plain"):
+            raise RpcError(-32005, "Only text/plain is supported")
+    text = _string("\n".join(_string(p.get("text"), 1000) for p in parts), 1000)
+    context = _string(msg["contextId"]) if "contextId" in msg else ""
+    entry = store.submit(_string(msg.get("messageId")), text, context)
+    if not immediate:
+        # Disconnecting a blocking caller must not cancel the shared task.
+        await asyncio.wait({entry.job})
+    return {"task": entry.task}
+
+
+def install(app, *, store=None):
+    base = os.getenv("A2A_PUBLIC_URL")
+    if not base:
+        return
+    card = agent_card(origin(base))
+    token = credential(os.getenv("A2A_TOKEN", ""))
+    tasks = store or TaskStore()
+    app.add_event_handler("shutdown", tasks.close)
+
+    @app.get(CARD_PATH, include_in_schema=False)
+    async def discover():
+        return card
+
+    @app.post("/a2a", include_in_schema=False)
+    async def rpc(request: Request):
+        auth = request.headers.get("authorization", "")
+        if not auth.isascii() or not secrets.compare_digest(auth, "Bearer " + token):
+            raise HTTPException(401, "Unauthorized", headers={"WWW-Authenticate": "Bearer"})
+        body = bytearray()
+        async for chunk in request.stream():
+            if len(body) + len(chunk) > 32768:
+                raise HTTPException(413, "Request too large")
+            body.extend(chunk)
+        envelope = {"jsonrpc": "2.0", "id": None}
+        try:
+            try:
+                obj = json.loads(body)
+            except (ValueError, RecursionError):
+                raise RpcError(-32700, "Parse error")
+            if (not isinstance(obj, dict) or obj.get("jsonrpc") != "2.0"
+                    or type(obj.get("id")) not in (str, int) or not isinstance(obj.get("method"), str)):
+                raise RpcError(-32600, "Invalid request")
+            envelope["id"] = obj["id"]
+            if request.headers.get("A2A-Version", "1.0") != "1.0":
+                raise RpcError(-32009, "Unsupported A2A version")
+            envelope["result"] = await invoke(tasks, obj["method"], obj.get("params", {}))
+        except RpcError as exc:
+            envelope["error"] = {"code": exc.code, "message": str(exc)}
+        return envelope

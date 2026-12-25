@@ -61,6 +61,11 @@ app.include_router(run_events_router, prefix="/api")
 app.include_router(memory_router, prefix="/api")
 app.include_router(customer_service_router, prefix="/api")
 
+if os.getenv("A2A_PUBLIC_URL"):
+    from backend.interop.server import install
+
+    install(app)
+
 
 @app.on_event("startup")
 async def startup():
