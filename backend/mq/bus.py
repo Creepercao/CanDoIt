@@ -28,6 +28,7 @@ logger = logging.getLogger("mq.bus")
 
 try:  # redis is an optional dependency at runtime (memory fallback exists)
     import redis.asyncio as aioredis
+    from redis.exceptions import WatchError
 
     REDIS_AVAILABLE = True
 except ImportError:  # pragma: no cover - redis is in requirements
@@ -40,6 +41,7 @@ TERMINAL_STATUSES = frozenset({"done", "error", "cancelled"})
 
 # How long a finished run's stream is kept for late reconnects.
 RUN_TTL_SECONDS = int(os.environ.get("MQ_RUN_TTL_SECONDS", "3600"))
+CONTROL_TTL = max(RUN_TTL_SECONDS, int(os.environ.get("MQ_TASK_TIME_LIMIT", "7200")))
 
 # Hard cap on stored events per run, so a runaway run cannot fill Redis.
 MAX_EVENTS_PER_RUN = int(os.environ.get("MQ_MAX_EVENTS_PER_RUN", "5000"))
@@ -56,7 +58,8 @@ def _status_key(run_id: str) -> str:
 class _MemoryRun:
     """Per-run in-memory stream used when Redis is unavailable."""
 
-    __slots__ = ("events", "status", "error", "wakeup", "cancel_token", "cancelled", "trimmed_through")
+    __slots__ = ("events", "status", "error", "wakeup", "cancel_token", "cancelled",
+                 "trimmed_through", "dispatch_id")
 
     def __init__(self) -> None:
         self.events: list[dict[str, Any]] = []
@@ -64,6 +67,7 @@ class _MemoryRun:
         self.error: str = ""
         self.wakeup = asyncio.Event()
         self.cancel_token = ""
+        self.dispatch_id = ""
         self.cancelled = False
         self.trimmed_through = ""
 
@@ -216,11 +220,64 @@ class RunEventBus:
         run = self._memory.get(run_id)
         return run.status if run else "unknown"
 
+    async def prepare_run(self, run_id: str) -> tuple[str, str] | None:
+        """Reserve a fresh run. Only the second token travels with the job."""
+        token, dispatch_id = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
+        if self._redis is None:
+            if run_id in self._memory:
+                return None
+            run = self._mem(run_id)
+            run.cancel_token, run.dispatch_id = token, dispatch_id
+        else:
+            control, ticket = f"run:control:{run_id}", f"run:dispatch:{run_id}"
+            keys = (control, ticket, _status_key(run_id), _events_key(run_id), f"run:cancel:{run_id}")
+            async with self._redis.pipeline() as pipe:
+                await pipe.watch(*keys)
+                if await pipe.exists(*keys):
+                    return None
+                pipe.multi()
+                pipe.setex(control, CONTROL_TTL, token)
+                pipe.setex(ticket, CONTROL_TTL, dispatch_id)
+                pipe.setex(_status_key(run_id), CONTROL_TTL, json.dumps({"status": "running"}))
+                try:
+                    await pipe.execute()
+                except WatchError:
+                    if await self._redis.exists(*keys):
+                        return None
+                    raise
+        return token, dispatch_id
+
+    async def take_dispatch(self, run_id: str, dispatch_id: str) -> bool:
+        """Consume once, before any side effects. Never fall back on Redis failure."""
+        if not dispatch_id:
+            return False
+        if self._redis is None:
+            run = self._memory.get(run_id)
+            if not run or run.dispatch_id != dispatch_id:
+                return False
+            run.dispatch_id = ""
+            return True
+
+        key = f"run:dispatch:{run_id}"
+        async with self._redis.pipeline() as pipe:
+            await pipe.watch(key)
+            if await pipe.get(key) != dispatch_id:
+                return False
+            pipe.multi()
+            pipe.delete(key)
+            try:
+                deleted, = await pipe.execute()
+                return bool(deleted)
+            except WatchError:
+                if await self._redis.get(key) != dispatch_id:
+                    return False
+                raise
+
     async def enable_cancel(self, run_id: str) -> str:
         """Only the submitter receives the token. Keep it out of replay and traces."""
         token = secrets.token_urlsafe(32)
         if self._redis is not None:
-            await self._redis.setex(f"run:control:{run_id}", max(RUN_TTL_SECONDS, 7200), token)
+            await self._redis.setex(f"run:control:{run_id}", CONTROL_TTL, token)
         else:
             self._mem(run_id).cancel_token = token
         return token
@@ -234,7 +291,7 @@ class RunEventBus:
         if not expected or not token.isascii() or not secrets.compare_digest(expected, token):
             return False
         if self._redis is not None:
-            await self._redis.setex(f"run:cancel:{run_id}", max(RUN_TTL_SECONDS, 7200), "1")
+            await self._redis.setex(f"run:cancel:{run_id}", CONTROL_TTL, "1")
         else:
             run.cancelled = True
         return True
@@ -446,7 +503,8 @@ class RunEventBus:
         if self._redis is not None:
             try:
                 await self._redis.delete(_events_key(run_id), _status_key(run_id),
-                                         f"run:control:{run_id}", f"run:cancel:{run_id}")
+                                         f"run:control:{run_id}", f"run:cancel:{run_id}",
+                                         f"run:dispatch:{run_id}")
                 return
             except Exception as exc:
                 logger.warning("Event bus forget failed, using memory: %s", exc)
