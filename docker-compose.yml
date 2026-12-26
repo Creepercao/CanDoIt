@@ -47,6 +47,8 @@ services:
       # Only the API serves the public Agent Card and accepts inbound calls.
       - A2A_PUBLIC_URL
       - A2A_TOKEN
+      - A2A_PEER_TOKENS
+      - A2A_TASK_DB
       - A2A_REMOTE_URL
       - A2A_REMOTE_TOKEN
       # Dispatch runs to the worker; set to "inline" to run everything here.
@@ -72,6 +74,7 @@ services:
       rabbitmq:
         condition: service_healthy
     volumes:
+      - a2a_tasks:/var/lib/candoit-a2a
       - ./providers.yaml:/app/providers.yaml:ro
       - ./outputs:/app/outputs
       - ./backend/skills/packages:/app/backend/skills/packages
@@ -131,5 +134,6 @@ services:
       - backend
 
 volumes:
+  a2a_tasks:
   redis_data:
   rabbitmq_data:
