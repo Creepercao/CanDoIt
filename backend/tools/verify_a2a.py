@@ -117,7 +117,9 @@ async def platform():
     from fastapi import FastAPI
     from backend.api import customer_service
     from backend.interop.server import install
-    from backend.interop.tasks import TaskStore, answer as policy_answer
+    from backend.interop.ledger import Ledger
+    from backend.interop.shared import SharedTaskStore
+    from backend.interop.tasks import answer as policy_answer
 
     token = secrets.token_urlsafe(32)
 
@@ -130,7 +132,8 @@ async def platform():
         os.environ.pop("A2A_PEER_TOKENS", None)
         os.environ.update(A2A_PUBLIC_URL=url, A2A_TOKEN=token)
         app = FastAPI()
-        install(app, store=TaskStore(answer))
+        tasks = SharedTaskStore(Ledger(Path(directory) / "tasks.sqlite", "default"), answer)
+        install(app, store=tasks)
         return app
 
     with tempfile.TemporaryDirectory() as directory:
