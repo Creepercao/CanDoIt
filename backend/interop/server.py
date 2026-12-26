@@ -1,7 +1,8 @@
-"""A2A 1.0 JSON-RPC subset for a single trusted peer."""
+"""A2A 1.0 JSON-RPC subset for configured trusted peers."""
 import json
 import os
 import secrets
+from pathlib import Path
 
 from fastapi import HTTPException, Request
 
@@ -66,13 +67,28 @@ async def invoke(store, method, params):
     return {"task": task}
 
 
+def _task_store(peer):
+    path = os.getenv("A2A_TASK_DB", "").strip()
+    if not path:
+        return TaskStore()
+
+    from backend.api import OUTPUTS_DIR
+    from .ledger import Ledger
+    from .shared import SharedTaskStore
+
+    location = Path(path).resolve()
+    if path == ":memory:" or location.is_relative_to(OUTPUTS_DIR.resolve()):
+        raise ValueError("A2A_TASK_DB must be a private file outside the public outputs directory")
+    return SharedTaskStore(Ledger(location, peer))
+
+
 def install(app, *, store=None):
     base = os.getenv("A2A_PUBLIC_URL")
     if not base:
         return
     card = agent_card(origin(base))
     token = credential(os.getenv("A2A_TOKEN", ""))
-    tasks = store or TaskStore()
+    tasks = store or _task_store("default")
     app.add_event_handler("shutdown", tasks.close)
 
     @app.get(CARD_PATH, include_in_schema=False)

@@ -84,3 +84,38 @@ def test_immediate_and_cancel(client):
     cancelled = rpc(client, "CancelTask", id=task["id"])["result"]
     assert cancelled["status"]["state"] == "TASK_STATE_CANCELED"
     assert rpc(client, "GetTask", id=task["id"])["result"] == cancelled
+
+
+def test_persistent_endpoint_survives_restart(tmp_path, monkeypatch):
+    from backend.customer_service import SupportStore
+
+    monkeypatch.setenv("A2A_PUBLIC_URL", "https://peer.example")
+    monkeypatch.setenv("A2A_TOKEN", TOKEN)
+    path = tmp_path / "private" / "tasks.sqlite"
+    monkeypatch.setenv("A2A_TASK_DB", str(path))
+    monkeypatch.setattr("backend.api.customer_service.get_store",
+                        lambda: SupportStore(tmp_path / "rules.sqlite"))
+
+    def restart():
+        app = FastAPI()
+        install(app)
+        return TestClient(app, headers={"Authorization": "Bearer " + TOKEN})
+
+    with restart() as first:
+        task = rpc(first, "SendMessage", message=message("舒缓面霜多少克？"))["result"]["task"]
+        assert "50 克" in task["artifacts"][0]["parts"][0]["text"]
+    with restart() as second:
+        assert rpc(second, "GetTask", id=task["id"])["result"] == task
+        assert rpc(second, "SendMessage", message=message("舒缓面霜多少克？"))["result"]["task"] == task
+        assert rpc(second, "SendMessage", message=message("退款规则"))["error"]["code"] == -32602
+    assert TOKEN.encode() not in path.read_bytes()
+
+
+def test_public_storage_and_silent_fallback_are_rejected(tmp_path, monkeypatch):
+    monkeypatch.setenv("A2A_PUBLIC_URL", "https://peer.example")
+    monkeypatch.setenv("A2A_TOKEN", TOKEN)
+    monkeypatch.setattr("backend.api.OUTPUTS_DIR", tmp_path)
+    for path in (str(tmp_path / "public.db"), ":memory:"):
+        monkeypatch.setenv("A2A_TASK_DB", path)
+        with pytest.raises(ValueError, match="private file"):
+            install(FastAPI())
