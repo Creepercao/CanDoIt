@@ -6,7 +6,7 @@ from pathlib import Path
 
 from fastapi import HTTPException, Request
 
-from .config import CARD_PATH, credential, origin
+from .config import CARD_PATH, inbound_peers, origin
 from .tasks import RpcError, TaskStore
 
 
@@ -87,9 +87,14 @@ def install(app, *, store=None):
     if not base:
         return
     card = agent_card(origin(base))
-    token = credential(os.getenv("A2A_TOKEN", ""))
-    tasks = store or _task_store("default")
-    app.add_event_handler("shutdown", tasks.close)
+    peers = inbound_peers()
+    if store is not None and len(peers) != 1:
+        raise ValueError("An injected task store cannot be shared by multiple peers")
+    stores = {}
+    for name in peers:
+        tasks = store or _task_store(name)
+        stores[name] = tasks
+        app.add_event_handler("shutdown", tasks.close)
 
     @app.get(CARD_PATH, include_in_schema=False)
     async def discover():
@@ -97,8 +102,13 @@ def install(app, *, store=None):
 
     @app.post("/a2a", include_in_schema=False)
     async def rpc(request: Request):
-        auth = request.headers.get("authorization", "")
-        if not auth.isascii() or not secrets.compare_digest(auth, "Bearer " + token):
+        auth = request.headers.getlist("authorization")
+        selected = None
+        if len(auth) == 1 and auth[0].isascii():
+            for name, token in peers.items():
+                if secrets.compare_digest(auth[0], "Bearer " + token):
+                    selected = stores[name]
+        if selected is None:
             raise HTTPException(401, "Unauthorized", headers={"WWW-Authenticate": "Bearer"})
         body = bytearray()
         async for chunk in request.stream():
@@ -117,7 +127,7 @@ def install(app, *, store=None):
             envelope["id"] = obj["id"]
             if request.headers.get("A2A-Version", "1.0") != "1.0":
                 raise RpcError(-32009, "Unsupported A2A version")
-            envelope["result"] = await invoke(tasks, obj["method"], obj.get("params", {}))
+            envelope["result"] = await invoke(selected, obj["method"], obj.get("params", {}))
         except RpcError as exc:
             envelope["error"] = {"code": exc.code, "message": str(exc)}
         return envelope

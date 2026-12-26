@@ -1,4 +1,5 @@
 import asyncio
+import json
 
 import pytest
 from fastapi import FastAPI
@@ -10,6 +11,12 @@ from backend.interop.tasks import TaskStore
 
 
 TOKEN = "test-" + "x" * 30
+
+
+@pytest.fixture(autouse=True)
+def clean_environment(monkeypatch):
+    for name in ("A2A_PEER_TOKENS", "A2A_TOKEN", "A2A_TASK_DB"):
+        monkeypatch.delenv(name, raising=False)
 
 
 def test_disabled_and_misconfigured(monkeypatch):
@@ -119,3 +126,45 @@ def test_public_storage_and_silent_fallback_are_rejected(tmp_path, monkeypatch):
         monkeypatch.setenv("A2A_TASK_DB", path)
         with pytest.raises(ValueError, match="private file"):
             install(FastAPI())
+
+
+@pytest.mark.parametrize("persistent", [False, True])
+def test_peer_identity_is_from_header_only_and_tasks_are_isolated(tmp_path, monkeypatch, persistent):
+    from backend.customer_service import SupportStore
+
+    monkeypatch.setenv("A2A_PUBLIC_URL", "https://peer.example")
+    monkeypatch.setenv("A2A_PEER_TOKENS", json.dumps({"a": TOKEN, "b": TOKEN + "b"}))
+    monkeypatch.setattr("backend.api.customer_service.get_store",
+                        lambda: SupportStore(tmp_path / "rules.sqlite"))
+    if persistent:
+        monkeypatch.setenv("A2A_TASK_DB", str(tmp_path / "tasks.sqlite"))
+    app = FastAPI()
+    install(app)
+    with TestClient(app, headers={"Authorization": "Bearer " + TOKEN}) as http:
+        assert TOKEN not in http.get(CARD_PATH).text
+        a = rpc(http, "SendMessage", message=message("舒缓面霜多少克？"))["result"]["task"]
+        http.headers["Authorization"] = "Bearer " + TOKEN + "b"
+        for action in ("GetTask", "CancelTask"):
+            assert rpc(http, action, id=a["id"], peer="a")["error"]["code"] == -32001
+        b = rpc(http, "SendMessage", message=message("退换规则"))["result"]["task"]
+        assert b["id"] != a["id"]
+        assert rpc(http, "GetTask", id=b["id"])["result"] == b
+    if persistent:
+        monkeypatch.setenv("A2A_PEER_TOKENS", json.dumps({"a": TOKEN + "rotated"}))
+        new_app = FastAPI()
+        install(new_app)
+        with TestClient(new_app, headers={"Authorization": "Bearer " + TOKEN}) as http:
+            assert http.post("/a2a").status_code == 401
+            http.headers["Authorization"] += "rotated"
+            assert rpc(http, "GetTask", id=a["id"])["result"] == a
+
+
+@pytest.mark.parametrize("raw", [
+    "[]", '{"default": "short"}', '{"a": 1}', json.dumps({"x": TOKEN, "y": TOKEN}),
+    '{"a":"' + TOKEN + '","a":"' + TOKEN + '2"}',
+])
+def test_invalid_peers_prevent_startup(monkeypatch, raw):
+    monkeypatch.setenv("A2A_PUBLIC_URL", "https://peer.example")
+    monkeypatch.setenv("A2A_PEER_TOKENS", raw)
+    with pytest.raises(ValueError):
+        install(FastAPI())

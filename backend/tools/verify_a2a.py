@@ -127,6 +127,7 @@ async def platform():
         return await policy_answer(text)
 
     def make_app(url):
+        os.environ.pop("A2A_PEER_TOKENS", None)
         os.environ.update(A2A_PUBLIC_URL=url, A2A_TOKEN=token)
         app = FastAPI()
         install(app, store=TaskStore(answer))
