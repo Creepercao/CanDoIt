@@ -1,8 +1,10 @@
+import asyncio
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
 from backend.interop.ledger import Ledger
+from backend.interop.shared import SharedTaskStore
 from backend.interop.tasks import RpcError
 
 
@@ -55,3 +57,55 @@ def test_abandoned_task_fails_then_expires(tmp_path):
     with pytest.raises(RpcError, match="not found"):
         store.get(task["id"])
     assert store.reserve("id", "text")[1]
+
+
+def test_blocking_duplicate_observes_remote_cancellation(tmp_path):
+    async def check():
+        started, stopped = asyncio.Event(), asyncio.Event()
+
+        async def handler(text):
+            assert not started.is_set()
+            started.set()
+            try:
+                await asyncio.sleep(20)
+            finally:
+                stopped.set()
+
+        path = tmp_path / "shared.sqlite"
+        owner, peer = [SharedTaskStore(Ledger(path, "one"), handler, poll=0.01) for _ in range(2)]
+        task = await owner.send_message("m", "q", "", immediate=True)
+        await asyncio.wait_for(started.wait(), 2)
+        duplicate = asyncio.create_task(peer.send_message("m", "q", "", immediate=False))
+        await asyncio.sleep(0.05)
+        assert not duplicate.done()
+        canceled = await peer.cancel_task(task["id"])
+        assert await asyncio.wait_for(duplicate, 2) == canceled
+        await asyncio.wait_for(stopped.wait(), 2)
+        assert await owner.get_task(task["id"]) == canceled
+        await owner.close()
+        await peer.close()
+
+    asyncio.run(check())
+
+
+def test_caller_disconnect_does_not_stop_the_job(tmp_path):
+    async def check():
+        started, release = asyncio.Event(), asyncio.Event()
+
+        async def handler(text):
+            started.set()
+            await release.wait()
+            return "answer"
+
+        store = SharedTaskStore(Ledger(tmp_path / "tasks.sqlite", "one"), handler, poll=0.01)
+        caller = asyncio.create_task(store.send_message("m", "q", "", immediate=False))
+        await asyncio.wait_for(started.wait(), 2)
+        caller.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await caller
+        release.set()
+        result = await store.send_message("m", "q", "", immediate=False)
+        assert result["artifacts"][0]["parts"] == [{"text": "answer"}]
+        await store.close()
+
+    asyncio.run(check())

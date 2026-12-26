@@ -27,6 +27,12 @@ async def answer(text):
     return await asyncio.to_thread(_lookup, text)
 
 
+def artifacts(text):
+    if not isinstance(text, str) or not text.strip():
+        raise ValueError("Empty result")
+    return [{"artifactId": uuid4().hex, "name": "answer", "parts": [{"text": text}]}]
+
+
 @dataclass
 class Entry:
     message_id: str
@@ -79,10 +85,7 @@ class TaskStore:
         entry.task = {**entry.task, "status": {"state": "TASK_STATE_WORKING"}}
         try:
             text = await asyncio.wait_for(self.handler(entry.request[0]), self.timeout)
-            if not isinstance(text, str) or not text.strip():
-                raise ValueError("Empty result")
-            artifact = {"artifactId": uuid4().hex, "name": "answer", "parts": [{"text": text}]}
-            self._finish(entry, "TASK_STATE_COMPLETED", artifacts=[artifact])
+            self._finish(entry, "TASK_STATE_COMPLETED", artifacts=artifacts(text))
         except asyncio.CancelledError:
             self._finish(entry, "TASK_STATE_CANCELED")
         except Exception:
@@ -102,6 +105,18 @@ class TaskStore:
         self._finish(entry, "TASK_STATE_CANCELED")
         entry.job.cancel()
         return entry.task
+
+    async def send_message(self, message_id, text, context_id, *, immediate):
+        entry = self.submit(message_id, text, context_id)
+        if not immediate:
+            await asyncio.wait({entry.job})
+        return entry.task
+
+    async def get_task(self, task_id):
+        return self.get(task_id).task
+
+    async def cancel_task(self, task_id):
+        return self.cancel(task_id)
 
     async def close(self):
         jobs = [e.job for e in self.entries.values() if not e.job.done()]

@@ -1,5 +1,4 @@
 """A2A 1.0 JSON-RPC subset for a single trusted peer."""
-import asyncio
 import json
 import os
 import secrets
@@ -35,9 +34,9 @@ async def invoke(store, method, params):
     if not isinstance(params, dict):
         raise RpcError(-32602, "Expected object parameters")
     if method == "GetTask":
-        return store.get(_string(params.get("id"))).task
+        return await store.get_task(_string(params.get("id")))
     if method == "CancelTask":
-        return store.cancel(_string(params.get("id")))
+        return await store.cancel_task(_string(params.get("id")))
     if method != "SendMessage":
         raise RpcError(-32601, "Method not found")
 
@@ -63,11 +62,8 @@ async def invoke(store, method, params):
             raise RpcError(-32005, "Only text/plain is supported")
     text = _string("\n".join(_string(p.get("text"), 1000) for p in parts), 1000)
     context = _string(msg["contextId"]) if "contextId" in msg else ""
-    entry = store.submit(_string(msg.get("messageId")), text, context)
-    if not immediate:
-        # Disconnecting a blocking caller must not cancel the shared task.
-        await asyncio.wait({entry.job})
-    return {"task": entry.task}
+    task = await store.send_message(_string(msg.get("messageId")), text, context, immediate=immediate)
+    return {"task": task}
 
 
 def install(app, *, store=None):
